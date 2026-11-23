@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>庫存管理系統</title>
+    <title>3D 視覺化倉庫層架庫存管理系統</title>
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#1d4ed8">
+    <meta name="theme-color" content="#0f172a">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/2897/2897785.png">
@@ -19,22 +19,30 @@
     <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
     <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
+    <!-- 引入 Three.js r128 與 OrbitControls -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
 
     <style>
         body { 
             background-color: #f3f4f6; 
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; 
+            font-family: "Noto Sans TC", "Inter", -apple-system, BlinkMacSystemFont, sans-serif; 
             overscroll-behavior-y: contain; 
             -webkit-tap-highlight-color: transparent; 
         }
+        .font-mono-code { font-family: "JetBrains Mono", monospace; }
         
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 
-        .loader { border: 3px solid #f3f3f3; border-top: 3px solid #3b82f6; border-radius: 50%; width: 24px; height: 24px; animation: spin 1s linear infinite; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        .loader { border: 3px solid #f3f3f3; border-top: 3px solid #f59e0b; border-radius: 50%; width: 22px; height: 22px; animation: spin 1s linear infinite; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         
         #reader video { position: relative; z-index: 0; object-fit: cover; border-radius: 0.5rem; }
@@ -55,20 +63,42 @@
         
         .custom-scrollbar::-webkit-scrollbar { width: 4px; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+
+        /* 3D 空間懸浮 HTML 標籤樣式 */
+        .label-3d {
+            position: absolute;
+            transform: translate(-50%, -100%);
+            pointer-events: auto;
+            user-select: none;
+            transition: opacity 0.15s ease;
+        }
+        @keyframes pulseBorder {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.85), 0 8px 20px rgba(0,0,0,0.55); }
+            50% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0), 0 8px 20px rgba(0,0,0,0.55); }
+        }
+        .match-badge-glow {
+            animation: pulseBorder 1.6s infinite;
+        }
+        #threeCanvasContainer canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            outline: none;
+        }
     </style>
 </head>
 <body>
     <div id="root"></div>
 
     <script type="text/babel">
-        // 全域錯誤捕捉
         window.onerror = function(message, source, lineno, colno, error) {
             Swal.fire({ title: '程式發生錯誤', text: `${message} (Line: ${lineno})`, icon: 'error' });
         };
 
-        const API_URL = "https://script.google.com/macros/s/AKfycbw-Bdj6jjALlnHD94-oX1BKUZdbgds2GKa7PLxW-PN70S-qykf1tyV1moFw44HhAUHdYQ/exec"; 
+        const API_URL = "https://script.google.com/macros/s/AKfycbwo5zBN_DP3r5O38WpyrXmDr3rO7Gsircpi32d0kIIlHHaUcpqOhzJgi65RiytuJf83/exec"; 
+        const RACK_LAYOUT_STORAGE_KEY = 'inventory_3d_rack_layouts_v2';
 
-        const { useState, useEffect, useMemo, useRef } = React;
+        const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
         const getCurrentDateTime = () => {
             const now = new Date();
@@ -81,6 +111,1102 @@
             return String(tagStr).split(/[,，]/).map(t => t.trim()).filter(Boolean);
         };
 
+        // 模糊搜尋輔助函數 (支援多關鍵字、子序列容錯、低庫存快篩)
+        const fuzzyMatchItem = (item, slotCode, rawQuery) => {
+            const q = rawQuery.trim().toLowerCase();
+            if (!q) return false;
+            if (q === 'low_stock' || q === '低庫存') {
+                return parseInt(item.數量 || 0) < parseInt(item.警戒值 || 0);
+            }
+
+            const target = `${item.品名 || ''} ${item.序號 || ''} ${item.分類 || ''} ${item.倉庫 || ''} ${item.地點 || ''} ${item.位置 || ''} ${item.備註 || ''} ${slotCode}`.toLowerCase();
+            const tokens = q.split(/\s+/).filter(Boolean);
+
+            return tokens.every(token => {
+                if (target.includes(token)) return true;
+                if (token.length >= 2) {
+                    let tIdx = 0;
+                    for (let i = 0; i < target.length && tIdx < token.length; i++) {
+                        if (target[i] === token[tIdx]) tIdx++;
+                    }
+                    if (tIdx === token.length) return true;
+                }
+                return false;
+            });
+        };
+
+        // 生成地磚貼圖
+        const createTileFloorTexture = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(0, 0, 256, 256);
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(0, 0, 128, 128);
+            ctx.strokeRect(128, 0, 128, 128);
+            ctx.strokeRect(0, 128, 128, 128);
+            ctx.strokeRect(128, 128, 128, 128);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(14, 12);
+            return tex;
+        };
+
+        // 共用 3D 材質庫
+        const MATERIALS = {
+            steelPost: new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.55, roughness: 0.42 }),
+            plywood: new THREE.MeshStandardMaterial({ color: 0xcba675, metalness: 0.05, roughness: 0.8 }),
+            cardboard: new THREE.MeshStandardMaterial({ color: 0xb88655, roughness: 0.85 }),
+            cardboardLight: new THREE.MeshStandardMaterial({ color: 0xd4a373, roughness: 0.8 }),
+            equipBlue: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.2 }),
+            equipRed: new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45, metalness: 0.2 }),
+            spoolFlange: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, metalness: 0.2 }),
+            cableWhite: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }),
+            cableBlack: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55 }),
+            cableYellow: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }),
+            ghostMaterial: new THREE.MeshStandardMaterial({
+                color: 0x64748b,
+                transparent: true,
+                opacity: 0.14,
+                roughness: 0.5,
+                depthWrite: false
+            }),
+            matchHighlightBox: new THREE.MeshBasicMaterial({
+                color: 0xf59e0b,
+                transparent: true,
+                opacity: 0.28,
+                depthWrite: false
+            }),
+            selectedHighlightBox: new THREE.MeshBasicMaterial({
+                color: 0x38bdf8,
+                transparent: true,
+                opacity: 0.32,
+                depthWrite: false
+            }),
+            hoverHighlightBox: new THREE.MeshBasicMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.16,
+                depthWrite: false
+            })
+        };
+
+        // 根據庫存品項生成寫實 3D 物件 (線軸 Spool / 設備盒 / 瓦楞紙箱)
+        const createInventoryItem3DMesh = (item, index, totalInSlot, useGhost) => {
+            const text = `${item.品名 || ''} ${item.分類 || ''}`;
+            const isCableSpool = text.includes('線') || text.includes('捲') || text.includes('光纖') || text.includes('光纜') || text.includes('軸');
+            const isLowStock = parseInt(item.數量 || 0) < parseInt(item.警戒值 || 0);
+            const xOffset = totalInSlot === 1 ? 0 : (index - (totalInSlot - 1) / 2) * 0.27;
+
+            if (isCableSpool) {
+                const spoolGroup = new THREE.Group();
+                const radius = 0.21;
+                const height = 0.28;
+
+                const flangeGeo = new THREE.CylinderGeometry(radius, radius, 0.022, 20);
+                const flangeMat = useGhost ? MATERIALS.ghostMaterial : MATERIALS.spoolFlange;
+
+                const bottomFlange = new THREE.Mesh(flangeGeo, flangeMat);
+                bottomFlange.position.y = 0.011;
+                bottomFlange.castShadow = !useGhost;
+                spoolGroup.add(bottomFlange);
+
+                const topFlange = new THREE.Mesh(flangeGeo, flangeMat);
+                topFlange.position.y = height - 0.011;
+                topFlange.castShadow = !useGhost;
+                spoolGroup.add(topFlange);
+
+                let wireMat = MATERIALS.cableWhite;
+                if (text.includes('黑') || text.includes('光纖') || text.includes('光纜')) wireMat = MATERIALS.cableBlack;
+                if (text.includes('黃')) wireMat = MATERIALS.cableYellow;
+                if (isLowStock) wireMat = MATERIALS.equipRed;
+                if (useGhost) wireMat = MATERIALS.ghostMaterial;
+
+                const coreMesh = new THREE.Mesh(
+                    new THREE.CylinderGeometry(radius * 0.78, radius * 0.78, height - 0.04, 20),
+                    wireMat
+                );
+                coreMesh.position.y = height / 2;
+                coreMesh.castShadow = !useGhost;
+                spoolGroup.add(coreMesh);
+
+                spoolGroup.position.set(xOffset, 0, 0.04);
+                return spoolGroup;
+            } else {
+                const boxW = totalInSlot === 1 ? 0.56 : 0.26;
+                const boxH = 0.30 + (index % 2) * 0.08;
+                const boxD = 0.48;
+
+                let boxMat = MATERIALS.cardboard;
+                if (text.includes('交換器') || text.includes('Juniper') || text.includes('設備') || text.includes('主機')) boxMat = MATERIALS.cardboardLight;
+                if (text.includes('電源') || text.includes('UPS') || text.includes('網通')) boxMat = MATERIALS.equipBlue;
+                if (isLowStock) boxMat = MATERIALS.equipRed;
+                if (useGhost) boxMat = MATERIALS.ghostMaterial;
+
+                const boxMesh = new THREE.Mesh(new THREE.BoxGeometry(boxW, boxH, boxD), boxMat);
+                boxMesh.position.set(xOffset, boxH / 2, 0);
+                boxMesh.castShadow = !useGhost;
+                boxMesh.receiveShadow = !useGhost;
+
+                if (!useGhost) {
+                    const edges = new THREE.EdgesGeometry(boxMesh.geometry);
+                    const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.35 }));
+                    boxMesh.add(line);
+                }
+                return boxMesh;
+            }
+        };
+
+        // =========================================================================
+        // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
+        // =========================================================================
+        const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm }) => {
+            const mountRef = useRef(null);
+            const labelsOverlayRef = useRef(null);
+
+            const [selectedWarehouse, setSelectedWarehouse] = useState('');
+            const [selectedSlot, setSelectedSlot] = useState(null);
+            const [isDesignerOpen, setIsDesignerOpen] = useState(false);
+
+            // 儲存各倉庫「地點(層架)」的自訂 3D 座標與規格設定 { "倉庫__地點": { x, z, rotation, levels, cols } }
+            const [rackLayouts, setRackLayouts] = useState(() => {
+                try {
+                    const saved = localStorage.getItem(RACK_LAYOUT_STORAGE_KEY);
+                    return saved ? JSON.parse(saved) : {};
+                } catch (e) {
+                    return {};
+                }
+            });
+
+            useEffect(() => {
+                try {
+                    localStorage.setItem(RACK_LAYOUT_STORAGE_KEY, JSON.stringify(rackLayouts));
+                } catch (e) {}
+            }, [rackLayouts]);
+
+            // 取得所有倉庫清單
+            const warehouses = useMemo(() => {
+                const list = [...new Set(inventory.map(i => i.倉庫 || '預設倉庫'))];
+                return list.length > 0 ? list : ['預設倉庫'];
+            }, [inventory]);
+
+            // 確保預設選中第一個倉庫 (或搜尋命中的倉庫)
+            useEffect(() => {
+                if (!selectedWarehouse || !warehouses.includes(selectedWarehouse)) {
+                    setSelectedWarehouse(warehouses[0]);
+                }
+            }, [warehouses, selectedWarehouse]);
+
+            // 當使用者搜尋時，若目前倉庫無命中但其他倉庫有命中，自動切換過去
+            useEffect(() => {
+                if (!search.trim()) return;
+                const currentHasMatch = inventory.some(item => {
+                    const wh = item.倉庫 || '預設倉庫';
+                    if (wh !== selectedWarehouse) return false;
+                    return fuzzyMatchItem(item, `${item.地點}-${item.位置}`, search);
+                });
+                if (!currentHasMatch) {
+                    const firstMatchItem = inventory.find(item => fuzzyMatchItem(item, `${item.地點}-${item.位置}`, search));
+                    if (firstMatchItem) {
+                        setSelectedWarehouse(firstMatchItem.倉庫 || '預設倉庫');
+                    }
+                }
+            }, [search, inventory]);
+
+            // 取得指定倉庫與地點的預設或自訂 3D 層架配置
+            const getRackConfig = useCallback((whName, locName, indexInWh) => {
+                const key = `${whName}__${locName}`;
+                if (rackLayouts[key]) {
+                    return rackLayouts[key];
+                }
+                // 預設自動擺放模板 (L型靠牆 + 中島排列，貼近真實倉庫動線)
+                const presets = [
+                    { x: -4.2, z: 0.6, rotation: 90, levels: 4, cols: 3 },
+                    { x: -0.5, z: -3.6, rotation: 0, levels: 4, cols: 3 },
+                    { x: 1.5, z: 1.0, rotation: 90, levels: 4, cols: 2 },
+                    { x: 4.2, z: 0.6, rotation: 90, levels: 4, cols: 3 },
+                    { x: -0.5, z: 3.6, rotation: 0, levels: 3, cols: 3 }
+                ];
+                if (indexInWh < presets.length) {
+                    return presets[indexInWh];
+                }
+                const extraIdx = indexInWh - presets.length;
+                return {
+                    x: -3 + (extraIdx % 3) * 3,
+                    z: -1.5 + Math.floor(extraIdx / 3) * 2.5,
+                    rotation: 0,
+                    levels: 4,
+                    cols: 3
+                };
+            }, [rackLayouts]);
+
+            const updateRackConfig = (whName, locName, indexInWh, prop, value) => {
+                const key = `${whName}__${locName}`;
+                const current = getRackConfig(whName, locName, indexInWh);
+                setRackLayouts(prev => ({
+                    ...prev,
+                    [key]: { ...current, [prop]: value }
+                }));
+            };
+
+            // 將目前倉庫的庫存資料依「地點 (層架)」與「位置 (層數/分區)」結構化
+            const currentRacks = useMemo(() => {
+                const whItems = inventory.filter(i => (i.倉庫 || '預設倉庫') === selectedWarehouse);
+                const locMap = {};
+
+                whItems.forEach(item => {
+                    const loc = item.地點 || '一般層架區';
+                    if (!locMap[loc]) locMap[loc] = [];
+                    locMap[loc].push(item);
+                });
+
+                const locNames = Object.keys(locMap);
+                if (locNames.length === 0) {
+                    // 若該倉庫尚無資料，仍顯示一座示範空層架
+                    locMap['預設A架'] = [];
+                }
+
+                return Object.entries(locMap).map(([locName, items], idx) => {
+                    const cfg = getRackConfig(selectedWarehouse, locName, idx);
+                    const totalSlots = cfg.levels * cfg.cols;
+
+                    // 提取該地點內所有不重複的「位置」名稱，並映射到 (level, col) 格位
+                    const distinctPositions = [...new Set(items.map(i => i.位置 || '第1層'))].sort();
+                    const posToCoord = {};
+                    distinctPositions.forEach((posStr, pIdx) => {
+                        // 嘗試解析如 "2-1" 或 "L2-2" 或 "第2層" 等格式，否則依序分配到各層各區
+                        const numMatch = posStr.match(/(\d+)\s*[-_]\s*(\d+)/);
+                        if (numMatch) {
+                            const lv = Math.min(cfg.levels, Math.max(1, parseInt(numMatch[1])));
+                            const c = Math.min(cfg.cols - 1, Math.max(0, parseInt(numMatch[2]) - 1));
+                            posToCoord[posStr] = { level: lv, col: c };
+                        } else {
+                            const slotIdx = pIdx % totalSlots;
+                            const lv = Math.floor(slotIdx / cfg.cols) + 1;
+                            const c = slotIdx % cfg.cols;
+                            posToCoord[posStr] = { level: lv, col: c };
+                        }
+                    });
+
+                    // 建立格位映射表 slots[`${lv}_${col}`]
+                    const slots = {};
+                    items.forEach(item => {
+                        const posStr = item.位置 || '第1層';
+                        const coord = posToCoord[posStr] || { level: 1, col: 0 };
+                        const slotKey = `${coord.level}_${coord.col}`;
+                        if (!slots[slotKey]) {
+                            slots[slotKey] = {
+                                level: coord.level,
+                                col: coord.col,
+                                positionLabel: posStr,
+                                items: []
+                            };
+                        }
+                        const slotCode = `${locName}-${posStr}`;
+                        const tags = parseTags(item.分類);
+                        const isSearchMatch = (search.trim() !== '' || categoryFilter !== '') &&
+                                              (search.trim() === '' || fuzzyMatchItem(item, slotCode, search)) &&
+                                              (!categoryFilter || tags.includes(categoryFilter));
+
+                        slots[slotKey].items.push({
+                            ...item,
+                            isMatch: isSearchMatch
+                        });
+                    });
+
+                    return {
+                        id: `${selectedWarehouse}__${locName}`,
+                        indexInWh: idx,
+                        warehouse: selectedWarehouse,
+                        location: locName,
+                        ...cfg,
+                        items,
+                        slots
+                    };
+                });
+            }, [inventory, selectedWarehouse, getRackConfig, search, categoryFilter]);
+
+            // 統計目前倉庫的 KPI 與搜尋命中數
+            const stats = useMemo(() => {
+                let totalSlots = 0;
+                let totalQty = 0;
+                let matchedSlots = 0;
+                let matchedItems = 0;
+
+                currentRacks.forEach(rack => {
+                    totalSlots += rack.levels * rack.cols;
+                    rack.items.forEach(i => totalQty += parseInt(i.數量 || 0));
+                    Object.values(rack.slots).forEach(slot => {
+                        const hits = slot.items.filter(i => i.isMatch);
+                        if (hits.length > 0) {
+                            matchedSlots++;
+                            matchedItems += hits.length;
+                        }
+                    });
+                });
+
+                return {
+                    rackCount: currentRacks.length,
+                    totalSlots,
+                    totalQty,
+                    matchedSlots,
+                    matchedItems
+                };
+            }, [currentRacks]);
+
+            // Three.js 場景狀態 Refs
+            const threeRef = useRef({
+                scene: null,
+                camera: null,
+                renderer: null,
+                controls: null,
+                warehouseGroup: null,
+                interactiveMeshes: [],
+                projectedLabels: [],
+                cameraAnim: {
+                    active: false,
+                    startPos: new THREE.Vector3(),
+                    endPos: new THREE.Vector3(),
+                    startTarget: new THREE.Vector3(),
+                    endTarget: new THREE.Vector3(),
+                    progress: 0
+                }
+            });
+
+            // 鏡頭視角切換
+            const setCameraPreset = (preset) => {
+                const { camera, controls, cameraAnim } = threeRef.current;
+                if (!camera || !controls) return;
+
+                cameraAnim.startPos.copy(camera.position);
+                cameraAnim.startTarget.copy(controls.target);
+                cameraAnim.progress = 0;
+                cameraAnim.active = true;
+
+                if (preset === 'top') {
+                    cameraAnim.endPos.set(0, 14.5, 0.5);
+                    cameraAnim.endTarget.set(0, 0, 0);
+                } else if (preset === 'aisle') {
+                    cameraAnim.endPos.set(0, 1.85, 5.4);
+                    cameraAnim.endTarget.set(-0.5, 1.4, -1.5);
+                } else {
+                    cameraAnim.endPos.set(8.5, 7.2, 9.5);
+                    cameraAnim.endTarget.set(0, 1.4, 0);
+                }
+            };
+
+            const flyToRack = (rack) => {
+                const { camera, controls, cameraAnim } = threeRef.current;
+                if (!camera || !controls || !rack) return;
+
+                const rad = THREE.MathUtils.degToRad(rack.rotation || 0);
+                const frontOffset = new THREE.Vector3(0, 1.2, 4.2).applyAxisAngle(new THREE.Vector3(0, 1, 0), rad);
+
+                cameraAnim.startPos.copy(camera.position);
+                cameraAnim.startTarget.copy(controls.target);
+                cameraAnim.endTarget.set(rack.x, 1.3, rack.z);
+                cameraAnim.endPos.set(rack.x + frontOffset.x, 2.8, rack.z + frontOffset.z);
+                cameraAnim.progress = 0;
+                cameraAnim.active = true;
+            };
+
+            // 1. 初始化 Three.js 基礎環境 (只執行一次)
+            useEffect(() => {
+                const container = mountRef.current;
+                if (!container) return;
+
+                const scene = new THREE.Scene();
+                scene.background = new THREE.Color(0x0b1120);
+                scene.fog = new THREE.FogExp2(0x0b1120, 0.022);
+
+                const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 120);
+                camera.position.set(8.5, 7.2, 9.5);
+
+                const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+                renderer.setSize(container.clientWidth, container.clientHeight);
+                renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                renderer.shadowMap.enabled = true;
+                renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+                renderer.outputEncoding = THREE.sRGBEncoding;
+                container.innerHTML = '';
+                container.appendChild(renderer.domElement);
+
+                const controls = new THREE.OrbitControls(camera, renderer.domElement);
+                controls.enableDamping = true;
+                controls.dampingFactor = 0.06;
+                controls.maxPolarAngle = Math.PI / 2 - 0.03;
+                controls.minDistance = 2.5;
+                controls.maxDistance = 28;
+                controls.target.set(0, 1.4, 0);
+                controls.addEventListener('start', () => {
+                    threeRef.current.cameraAnim.active = false;
+                });
+
+                // 倉庫日光燈照明系統
+                const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.85);
+                hemiLight.position.set(0, 15, 0);
+                scene.add(hemiLight);
+
+                const dirLight = new THREE.DirectionalLight(0xffffff, 0.95);
+                dirLight.position.set(8, 14, 7);
+                dirLight.castShadow = true;
+                dirLight.shadow.mapSize.width = 2048;
+                dirLight.shadow.mapSize.height = 2048;
+                dirLight.shadow.camera.near = 1;
+                dirLight.shadow.camera.far = 35;
+                const d = 11;
+                dirLight.shadow.camera.left = -d;
+                dirLight.shadow.camera.right = d;
+                dirLight.shadow.camera.top = d;
+                dirLight.shadow.camera.bottom = -d;
+                dirLight.shadow.bias = -0.0005;
+                scene.add(dirLight);
+
+                const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
+                fillLight.position.set(-8, 6, -6);
+                scene.add(fillLight);
+
+                threeRef.current.scene = scene;
+                threeRef.current.camera = camera;
+                threeRef.current.renderer = renderer;
+                threeRef.current.controls = controls;
+
+                // Raycasting 懸停與點擊互動
+                const raycaster = new THREE.Raycaster();
+                const pointer = new THREE.Vector2();
+                let hoveredMesh = null;
+                let downX = 0, downY = 0;
+
+                const updatePointer = (e) => {
+                    const rect = renderer.domElement.getBoundingClientRect();
+                    pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                    pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+                };
+
+                const onPointerDown = (e) => {
+                    downX = e.clientX;
+                    downY = e.clientY;
+                };
+
+                const onPointerMove = (e) => {
+                    updatePointer(e);
+                    raycaster.setFromCamera(pointer, camera);
+                    const intersects = raycaster.intersectObjects(threeRef.current.interactiveMeshes, false);
+
+                    if (hoveredMesh && hoveredMesh !== (intersects[0]?.object)) {
+                        const ud = hoveredMesh.userData;
+                        if (ud.isMatched) hoveredMesh.material = MATERIALS.matchHighlightBox;
+                        else if (ud.isSelected) hoveredMesh.material = MATERIALS.selectedHighlightBox;
+                        else hoveredMesh.material = new THREE.MeshBasicMaterial({ visible: false });
+                        hoveredMesh = null;
+                        renderer.domElement.style.cursor = 'grab';
+                    }
+
+                    if (intersects.length > 0) {
+                        const hit = intersects[0].object;
+                        hoveredMesh = hit;
+                        if (!hit.userData.isMatched && !hit.userData.isSelected) {
+                            hit.material = MATERIALS.hoverHighlightBox;
+                        }
+                        renderer.domElement.style.cursor = 'pointer';
+                    }
+                };
+
+                const onPointerUp = (e) => {
+                    const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
+                    if (dist < 6) {
+                        updatePointer(e);
+                        raycaster.setFromCamera(pointer, camera);
+                        const intersects = raycaster.intersectObjects(threeRef.current.interactiveMeshes, false);
+                        if (intersects.length > 0) {
+                            const slotData = intersects[0].object.userData;
+                            setSelectedSlot(slotData);
+                            setIsDesignerOpen(false);
+                        }
+                    }
+                };
+
+                const domElem = renderer.domElement;
+                domElem.addEventListener('pointerdown', onPointerDown);
+                domElem.addEventListener('pointermove', onPointerMove);
+                domElem.addEventListener('pointerup', onPointerUp);
+
+                const onResize = () => {
+                    if (!container) return;
+                    camera.aspect = container.clientWidth / container.clientHeight;
+                    camera.updateProjectionMatrix();
+                    renderer.setSize(container.clientWidth, container.clientHeight);
+                };
+                window.addEventListener('resize', onResize);
+
+                // 主動畫迴圈
+                let animId;
+                const animate = () => {
+                    animId = requestAnimationFrame(animate);
+                    const { cameraAnim } = threeRef.current;
+
+                    if (cameraAnim.active) {
+                        cameraAnim.progress += 0.045;
+                        const t = Math.min(1, cameraAnim.progress);
+                        const ease = 1 - Math.pow(1 - t, 3);
+                        camera.position.lerpVectors(cameraAnim.startPos, cameraAnim.endPos, ease);
+                        controls.target.lerpVectors(cameraAnim.startTarget, cameraAnim.endTarget, ease);
+                        if (t >= 1) cameraAnim.active = false;
+                    }
+
+                    controls.update();
+                    renderer.render(scene, camera);
+
+                    // 更新 3D 空間投影 HTML 氣泡標籤座標
+                    const width = domElem.clientWidth;
+                    const height = domElem.clientHeight;
+                    threeRef.current.projectedLabels.forEach(item => {
+                        const v = item.worldPos.clone().project(camera);
+                        if (v.z > 1) {
+                            item.element.style.display = 'none';
+                            return;
+                        }
+                        item.element.style.display = 'block';
+                        const x = (v.x * 0.5 + 0.5) * width;
+                        const y = (-(v.y * 0.5) + 0.5) * height;
+                        item.element.style.left = `${x}px`;
+                        item.element.style.top = `${y}px`;
+                    });
+                };
+                animate();
+
+                return () => {
+                    cancelAnimationFrame(animId);
+                    domElem.removeEventListener('pointerdown', onPointerDown);
+                    domElem.removeEventListener('pointermove', onPointerMove);
+                    domElem.removeEventListener('pointerup', onPointerUp);
+                    window.removeEventListener('resize', onResize);
+                    renderer.dispose();
+                };
+            }, []);
+
+            // 2. 當資料、搜尋關鍵字或層架擺放座標變動時，重建 3D 層架模型與懸浮標籤
+            useEffect(() => {
+                const { scene } = threeRef.current;
+                const labelsOverlay = labelsOverlayRef.current;
+                if (!scene || !labelsOverlay) return;
+
+                if (threeRef.current.warehouseGroup) {
+                    scene.remove(threeRef.current.warehouseGroup);
+                }
+
+                const warehouseGroup = new THREE.Group();
+                const interactiveMeshes = [];
+                const projectedLabels = [];
+                labelsOverlay.innerHTML = '';
+
+                const roomW = 14;
+                const roomD = 12;
+                const hasSearch = search.trim() !== '' || categoryFilter !== '';
+
+                // 瓷磚地板
+                const floorMesh = new THREE.Mesh(
+                    new THREE.PlaneGeometry(roomW, roomD),
+                    new THREE.MeshStandardMaterial({ map: createTileFloorTexture(), roughness: 0.75, metalness: 0.05 })
+                );
+                floorMesh.rotation.x = -Math.PI / 2;
+                floorMesh.receiveShadow = true;
+                warehouseGroup.add(floorMesh);
+
+                const borderLine = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(new THREE.BoxGeometry(roomW, 0.05, roomD)),
+                    new THREE.LineBasicMaterial({ color: 0x475569 })
+                );
+                borderLine.position.y = 0.025;
+                warehouseGroup.add(borderLine);
+
+                // 半透明建築參考牆面、配電箱與波浪鐵捲門
+                const wallHeight = 3.4;
+                const wallMat = new THREE.MeshStandardMaterial({
+                    color: 0xe2e8f0, transparent: true, opacity: 0.22, roughness: 0.9, side: THREE.DoubleSide
+                });
+
+                const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomW, wallHeight, 0.12), wallMat);
+                backWall.position.set(0, wallHeight / 2, -roomD / 2);
+                warehouseGroup.add(backWall);
+
+                const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, wallHeight, roomD), wallMat);
+                leftWall.position.set(-roomW / 2, wallHeight / 2, 0);
+                warehouseGroup.add(leftWall);
+
+                const elecBox = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.16, 0.65, 0.5),
+                    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 })
+                );
+                elecBox.position.set(-roomW / 2 + 0.12, 1.65, -2.6);
+                warehouseGroup.add(elecBox);
+
+                const shutter = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.14, 2.8, 3.6),
+                    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.5, roughness: 0.55, transparent: true, opacity: 0.45 })
+                );
+                shutter.position.set(roomW / 2, 1.4, -1.2);
+                warehouseGroup.add(shutter);
+
+                // 建構該倉庫的每座角鋼層架
+                currentRacks.forEach((rack) => {
+                    const rackGroup = new THREE.Group();
+                    rackGroup.position.set(rack.x || 0, 0, rack.z || 0);
+                    rackGroup.rotation.y = THREE.MathUtils.degToRad(rack.rotation || 0);
+
+                    const slotW = 0.95;
+                    const rackDepth = 0.72;
+                    const levelHeight = 0.66;
+                    const baseOffset = 0.14;
+                    const rackWidth = rack.cols * slotW;
+                    const rackTotalHeight = baseOffset + rack.levels * levelHeight;
+
+                    // 四根灰色角鋼立柱
+                    const postGeo = new THREE.BoxGeometry(0.055, rackTotalHeight, 0.055);
+                    [
+                        [-rackWidth / 2, rackTotalHeight / 2, -rackDepth / 2],
+                        [rackWidth / 2, rackTotalHeight / 2, -rackDepth / 2],
+                        [-rackWidth / 2, rackTotalHeight / 2, rackDepth / 2],
+                        [rackWidth / 2, rackTotalHeight / 2, rackDepth / 2]
+                    ].forEach(([px, py, pz]) => {
+                        const post = new THREE.Mesh(postGeo, hasSearch ? MATERIALS.ghostMaterial : MATERIALS.steelPost);
+                        post.position.set(px, py, pz);
+                        post.castShadow = true;
+                        rackGroup.add(post);
+                    });
+
+                    // 貨架頂部懸浮標題牌 (顯示「地點」名稱，點擊可飛向該貨架)
+                    const rackHeaderWorldPos = new THREE.Vector3(0, rackTotalHeight + 0.35, 0);
+                    rackHeaderWorldPos.applyAxisAngle(new THREE.Vector3(0, 1, 0), rackGroup.rotation.y);
+                    rackHeaderWorldPos.add(rackGroup.position);
+
+                    const rackBadgeEl = document.createElement('div');
+                    rackBadgeEl.className = 'label-3d pointer-events-auto cursor-pointer';
+                    const badgeInner = document.createElement('div');
+                    badgeInner.className = 'px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-amber-500 hover:text-slate-950 text-white border border-slate-600 shadow-lg flex items-center gap-1.5 transition group';
+                    badgeInner.innerHTML = `<i class="fa-solid fa-layer-group text-amber-400 group-hover:text-slate-950 text-[10px]"></i><span class="text-[11px] font-bold whitespace-nowrap">${rack.location}</span>`;
+                    badgeInner.onclick = () => flyToRack(rack);
+                    rackBadgeEl.appendChild(badgeInner);
+                    labelsOverlay.appendChild(rackBadgeEl);
+                    projectedLabels.push({ worldPos: rackHeaderWorldPos, element: rackBadgeEl });
+
+                    // 建構每一層木夾板與各分區儲位
+                    for (let lv = 1; lv <= rack.levels; lv++) {
+                        const shelfY = baseOffset + (lv - 1) * levelHeight;
+
+                        const boardMesh = new THREE.Mesh(
+                            new THREE.BoxGeometry(rackWidth + 0.04, 0.035, rackDepth + 0.04),
+                            hasSearch ? MATERIALS.ghostMaterial : MATERIALS.plywood
+                        );
+                        boardMesh.position.set(0, shelfY, 0);
+                        boardMesh.receiveShadow = true;
+                        boardMesh.castShadow = true;
+                        rackGroup.add(boardMesh);
+
+                        for (let col = 0; col < rack.cols; col++) {
+                            const colX = -rackWidth / 2 + (col + 0.5) * slotW;
+                            const slotCenterY = shelfY + levelHeight / 2;
+                            const slotKey = `${lv}_${col}`;
+                            const slotRecord = rack.slots[slotKey];
+
+                            const slotItems = slotRecord ? slotRecord.items : [];
+                            const positionLabel = slotRecord ? slotRecord.positionLabel : `L${lv}-${col + 1}`;
+                            const slotCode = `${rack.location} · ${positionLabel}`;
+
+                            const matchedItems = hasSearch ? slotItems.filter(i => i.isMatch) : [];
+                            const isMatched = matchedItems.length > 0;
+                            const isSelected = selectedSlot &&
+                                selectedSlot.rackId === rack.id &&
+                                selectedSlot.level === lv &&
+                                selectedSlot.col === col;
+
+                            // 可點擊感應盒
+                            const slotBoxGeo = new THREE.BoxGeometry(slotW - 0.04, levelHeight - 0.06, rackDepth - 0.04);
+                            let slotBoxMat = new THREE.MeshBasicMaterial({ visible: false });
+                            if (isMatched) slotBoxMat = MATERIALS.matchHighlightBox;
+                            else if (isSelected) slotBoxMat = MATERIALS.selectedHighlightBox;
+
+                            const slotHitMesh = new THREE.Mesh(slotBoxGeo, slotBoxMat);
+                            slotHitMesh.position.set(colX, slotCenterY, 0);
+                            slotHitMesh.userData = {
+                                rackId: rack.id,
+                                warehouse: rack.warehouse,
+                                location: rack.location,
+                                positionLabel,
+                                level: lv,
+                                col,
+                                items: slotItems,
+                                isMatched,
+                                isSelected
+                            };
+                            rackGroup.add(slotHitMesh);
+                            interactiveMeshes.push(slotHitMesh);
+
+                            if (isMatched || isSelected) {
+                                const edges = new THREE.EdgesGeometry(slotBoxGeo);
+                                const line = new THREE.LineSegments(
+                                    edges,
+                                    new THREE.LineBasicMaterial({ color: isMatched ? 0xfbbf24 : 0x38bdf8, linewidth: 2 })
+                                );
+                                slotHitMesh.add(line);
+                            }
+
+                            // 渲染儲位內的 3D 紙箱 / 線軸 / 設備盒
+                            if (slotItems.length > 0) {
+                                const itemsGroup = new THREE.Group();
+                                itemsGroup.position.set(colX, shelfY + 0.02, 0);
+                                const useGhost = hasSearch && !isMatched;
+
+                                slotItems.slice(0, 3).forEach((item, idx) => {
+                                    itemsGroup.add(createInventoryItem3DMesh(item, idx, slotItems.length, useGhost));
+                                });
+                                rackGroup.add(itemsGroup);
+                            }
+
+                            // 搜尋命中時，在該 3D 儲位上方投影簡易資訊氣泡卡
+                            if (isMatched) {
+                                const slotWorldPos = new THREE.Vector3(colX, shelfY + levelHeight * 0.72, 0);
+                                slotWorldPos.applyAxisAngle(new THREE.Vector3(0, 1, 0), rackGroup.rotation.y);
+                                slotWorldPos.add(rackGroup.position);
+
+                                const primaryItem = matchedItems[0];
+                                const extraCount = matchedItems.length > 1 ? ` +${matchedItems.length - 1}項` : '';
+
+                                const matchBadge = document.createElement('div');
+                                matchBadge.className = 'label-3d cursor-pointer z-20';
+                                const card = document.createElement('div');
+                                card.className = 'match-badge-glow bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-950 rounded-xl px-2.5 py-1.5 shadow-2xl max-w-[215px] transition transform hover:scale-105';
+                                card.innerHTML = `
+                                    <div class="flex items-center justify-between gap-2 text-[10px] font-mono-code font-black border-b border-slate-950/20 pb-0.5 mb-0.5">
+                                        <span class="truncate">📍 ${slotCode}</span>
+                                        <span class="bg-slate-950 text-amber-400 px-1.5 rounded flex-shrink-0">x${primaryItem.數量}</span>
+                                    </div>
+                                    <div class="text-[11px] font-extrabold leading-tight truncate">
+                                        ${primaryItem.品名}${extraCount}
+                                    </div>
+                                `;
+                                card.onclick = () => {
+                                    setSelectedSlot(slotHitMesh.userData);
+                                    setIsDesignerOpen(false);
+                                };
+                                matchBadge.appendChild(card);
+
+                                const arrow = document.createElement('div');
+                                arrow.className = 'w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[7px] border-t-slate-950 mx-auto';
+                                matchBadge.appendChild(arrow);
+
+                                labelsOverlay.appendChild(matchBadge);
+                                projectedLabels.push({ worldPos: slotWorldPos, element: matchBadge });
+                            }
+                        }
+                    }
+
+                    warehouseGroup.add(rackGroup);
+                });
+
+                scene.add(warehouseGroup);
+                threeRef.current.warehouseGroup = warehouseGroup;
+                threeRef.current.interactiveMeshes = interactiveMeshes;
+                threeRef.current.projectedLabels = projectedLabels;
+            }, [currentRacks, search, categoryFilter, selectedSlot]);
+
+            return (
+                <div className="relative flex-1 w-full min-h-[480px] h-full rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex flex-col">
+                    
+                    {/* Three.js 3D 渲染畫布 */}
+                    <div ref={mountRef} className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"></div>
+
+                    {/* 3D 空間投影懸浮 HTML 標籤圖層 */}
+                    <div ref={labelsOverlayRef} className="absolute inset-0 pointer-events-none overflow-hidden z-10"></div>
+
+                    {/* 左上角懸浮：倉庫切換器 & KPI 資訊卡 */}
+                    <div className="absolute top-3 left-3 right-3 sm:right-auto sm:w-[430px] z-20 flex flex-col gap-2 pointer-events-none">
+                        
+                        {/* 倉庫分頁切換與層架設計按鈕 */}
+                        <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+                            <div className="flex items-center bg-slate-900/90 backdrop-blur-md p-1 rounded-xl border border-slate-700/90 shadow-lg overflow-x-auto no-scrollbar max-w-full">
+                                {warehouses.map(wh => {
+                                    const isActive = wh === selectedWarehouse;
+                                    const matchCount = search.trim() ? inventory.filter(i => (i.倉庫 || '預設倉庫') === wh && fuzzyMatchItem(i, `${i.地點}-${i.位置}`, search)).length : 0;
+                                    return (
+                                        <button
+                                            key={wh}
+                                            onClick={() => { setSelectedWarehouse(wh); setSelectedSlot(null); }}
+                                            className={`flex items-center px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                                                isActive ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                                            }`}
+                                        >
+                                            <i className="fa-solid fa-warehouse mr-1.5 text-[10px]"></i>
+                                            <span>{wh}</span>
+                                            {matchCount > 0 && (
+                                                <span className="ml-1.5 px-1.5 py-0.2 text-[10px] font-mono-code font-extrabold rounded-full bg-slate-950 text-amber-400">
+                                                    {matchCount}
+                                                </span>
+                                            )}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            <button
+                                onClick={() => { setIsDesignerOpen(!isDesignerOpen); setSelectedSlot(null); }}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-lg transition whitespace-nowrap ${
+                                    isDesignerOpen 
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400' 
+                                    : 'bg-slate-900/90 hover:bg-slate-800 text-slate-200 border-slate-700'
+                                }`}
+                            >
+                                <i className="fa-solid fa-up-down-left-right text-amber-400" style={isDesignerOpen ? { color: '#0f172a' } : {}}></i>
+                                <span>層架擺放設計</span>
+                            </button>
+                        </div>
+
+                        {/* 快篩按鈕列 */}
+                        <div className="bg-slate-900/85 backdrop-blur-md border border-slate-800 rounded-2xl px-3 py-2 shadow-xl pointer-events-auto space-y-2">
+                            <div className="flex items-center justify-between">
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-[10px] font-mono-code font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-400 border border-slate-700">3D 空間</span>
+                                        <h2 className="text-sm font-bold text-white truncate">{selectedWarehouse}</h2>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-3 text-right shrink-0 pl-2">
+                                    <div>
+                                        <div className="text-[10px] text-slate-400">層架 / 格位</div>
+                                        <div className="text-xs font-mono-code font-bold text-slate-200">{stats.rackCount}座 / {stats.totalSlots}格</div>
+                                    </div>
+                                    <div>
+                                        <div className="text-[10px] text-slate-400">總庫存數</div>
+                                        <div className="text-xs font-mono-code font-bold text-emerald-400">{stats.totalQty}</div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 快篩標籤 */}
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80 overflow-x-auto no-scrollbar">
+                                <span className="text-[11px] text-slate-400 shrink-0">快篩：</span>
+                                <button onClick={() => setSearch('LOW_STOCK')} className="px-2 py-0.5 text-[11px] rounded-md bg-rose-950/90 hover:bg-rose-900 text-rose-300 border border-rose-800 transition whitespace-nowrap flex items-center gap-1">
+                                    <i className="fa-solid fa-triangle-exclamation text-[10px]"></i>低庫存告警
+                                </button>
+                                {currentRacks.slice(0, 3).map(r => (
+                                    <button key={r.id} onClick={() => flyToRack(r)} className="px-2 py-0.5 text-[11px] rounded-md bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 text-slate-300 border border-slate-700 transition whitespace-nowrap">
+                                        定位 {r.location}
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* 搜尋命中摘要橫幅 */}
+                            {(search.trim() !== '' || categoryFilter !== '') && (
+                                <div className="pt-1.5 border-t border-slate-800 text-xs text-amber-300 flex items-center justify-between gap-2">
+                                    <span className="font-medium truncate">
+                                        {stats.matchedItems > 0
+                                            ? `🎯 命中 ${stats.matchedItems} 項物料（分布於 ${stats.matchedSlots} 個 3D 儲位）`
+                                            : `⚠️ 本倉庫無相符品項`}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400 shrink-0">未命中已半透明化</span>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* 左下角懸浮：3D 視角切換器 */}
+                    <div className="absolute bottom-3 left-3 z-20 flex flex-col gap-1.5 pointer-events-none">
+                        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/90 rounded-2xl p-1.5 shadow-xl flex items-center gap-1 pointer-events-auto">
+                            <button onClick={() => setCameraPreset('isometric')} className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-xs font-bold transition flex items-center gap-1">
+                                <i className="fa-solid fa-compass"></i><span>立體總覽</span>
+                            </button>
+                            <button onClick={() => setCameraPreset('top')} className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-xs font-bold transition flex items-center gap-1">
+                                <i className="fa-solid fa-border-all"></i><span>俯視平面</span>
+                            </button>
+                            <button onClick={() => setCameraPreset('aisle')} className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-xs font-bold transition flex items-center gap-1">
+                                <i className="fa-solid fa-eye"></i><span>走道視角</span>
+                            </button>
+                        </div>
+                        <div className="hidden sm:flex items-center gap-2 text-[11px] text-slate-400 bg-slate-950/80 px-3 py-1 rounded-full border border-slate-800/80 w-fit">
+                            <span>🖱️ 左鍵旋轉 ・ 滾輪縮放 ・ 右鍵平移 ・ 點擊儲位格檢視庫存</span>
+                        </div>
+                    </div>
+
+                    {/* 右上角懸浮：3D 層架擺放設計器面板 */}
+                    {isDesignerOpen && (
+                        <div className="absolute top-3 right-3 bottom-3 w-[320px] sm:w-[350px] bg-slate-900/95 backdrop-blur-md border border-amber-500/60 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
+                            <div className="px-4 py-3 bg-amber-500 text-slate-950 flex items-center justify-between">
+                                <div className="flex items-center gap-2 font-bold text-sm">
+                                    <i className="fa-solid fa-up-down-left-right"></i>
+                                    <span>3D 層架擺放設計器</span>
+                                </div>
+                                <button onClick={() => setIsDesignerOpen(false)} className="p-1 rounded-lg hover:bg-amber-600/40 transition">
+                                    <i className="fa-solid fa-xmark"></i>
+                                </button>
+                            </div>
+
+                            <div className="p-3.5 overflow-y-auto flex-1 space-y-3 custom-scrollbar">
+                                <p className="text-[11px] text-slate-400 bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
+                                    針對倉庫 <strong className="text-amber-400">{selectedWarehouse}</strong> 的各個地點層架，拖曳滑桿調整 <strong className="text-slate-200">X / Z 地面座標</strong> 與 <strong className="text-slate-200">擺放方向</strong>，3D 模型將即時同步移動並自動記憶。
+                                </p>
+
+                                {currentRacks.map((rack) => (
+                                    <div key={rack.id} className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="px-1.5 py-0.5 font-mono-code text-xs font-black bg-amber-500 text-slate-950 rounded">地點</span>
+                                                <span className="text-xs font-bold text-white truncate">{rack.location}</span>
+                                            </div>
+                                            <button onClick={() => flyToRack(rack)} className="text-[11px] text-amber-400 hover:underline">定位</button>
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                            <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                                <div className="flex justify-between text-slate-400 mb-1">
+                                                    <span>左右 (X)</span>
+                                                    <span className="font-mono-code text-amber-400">{rack.x}m</span>
+                                                </div>
+                                                <input type="range" min="-6" max="6" step="0.2" value={rack.x}
+                                                    onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'x', parseFloat(e.target.value))}
+                                                    className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer"
+                                                />
+                                            </div>
+                                            <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                                <div className="flex justify-between text-slate-400 mb-1">
+                                                    <span>前後 (Z)</span>
+                                                    <span className="font-mono-code text-amber-400">{rack.z}m</span>
+                                                </div>
+                                                <input type="range" min="-5" max="5" step="0.2" value={rack.z}
+                                                    onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'z', parseFloat(e.target.value))}
+                                                    className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                                            <div>
+                                                <label className="block text-[10px] text-slate-500 mb-0.5">擺放方向</label>
+                                                <select value={rack.rotation} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'rotation', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
+                                                    <option value={0}>橫向 (0°)</option>
+                                                    <option value={90}>縱向 (90°)</option>
+                                                    <option value={180}>反向 (180°)</option>
+                                                    <option value={270}>側向 (270°)</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] text-slate-500 mb-0.5">層架層數</label>
+                                                <select value={rack.levels} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'levels', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
+                                                    {[3, 4, 5, 6].map(n => <option key={n} value={n}>{n} 層架</option>)}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] text-slate-500 mb-0.5">水平分區</label>
+                                                <select value={rack.cols} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'cols', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
+                                                    {[2, 3, 4].map(n => <option key={n} value={n}>{n} 分區</option>)}
+                                                </select>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 右側滑出抽屜 (Drawer)：點擊 3D 儲位格顯示詳細庫存 */}
+                    {selectedSlot && (
+                        <div className="absolute top-3 right-3 bottom-3 w-[330px] sm:w-[390px] bg-slate-900/95 backdrop-blur-xl border border-slate-700 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
+                            <div className="px-4 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                                <div className="min-w-0 pr-2">
+                                    <div className="flex items-center gap-2">
+                                        <span className="font-mono-code text-xs font-extrabold bg-amber-500 text-slate-950 px-2 py-0.5 rounded">
+                                            {selectedSlot.positionLabel}
+                                        </span>
+                                        <h3 className="text-sm font-bold text-white truncate">
+                                            {selectedSlot.warehouse} · {selectedSlot.location}
+                                        </h3>
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 mt-0.5">第 {selectedSlot.level} 層 / 第 {selectedSlot.col + 1} 分區</p>
+                                </div>
+                                <button onClick={() => setSelectedSlot(null)} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition flex-shrink-0">
+                                    <i className="fa-solid fa-xmark"></i>
+                                </button>
+                            </div>
+
+                            <div className="p-4 overflow-y-auto flex-1 space-y-3 custom-scrollbar">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">儲位庫存明細</span>
+                                    <span className="text-xs font-mono-code text-slate-400">{selectedSlot.items.length} 項</span>
+                                </div>
+
+                                {selectedSlot.items.length === 0 ? (
+                                    <div className="text-center py-8 bg-slate-950/60 rounded-xl border border-dashed border-slate-800 text-xs text-slate-500">
+                                        此 3D 儲位格目前無存放物品
+                                    </div>
+                                ) : (
+                                    selectedSlot.items.map((item, idx) => {
+                                        const isLow = parseInt(item.數量 || 0) < parseInt(item.警戒值 || 0);
+                                        const tags = parseTags(item.分類);
+                                        return (
+                                            <div key={idx} className={`p-3 rounded-xl border ${item.isMatch ? 'bg-amber-950/40 border-amber-500/80' : isLow ? 'bg-rose-950/30 border-rose-800/80' : 'bg-slate-950/80 border-slate-800'} space-y-1.5`}>
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div className="font-bold text-sm text-white leading-snug">{item.品名}</div>
+                                                    <span className={`font-mono-code text-sm font-black px-2 py-0.5 rounded flex-shrink-0 ${isLow ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950'}`}>
+                                                        x{item.數量}
+                                                    </span>
+                                                </div>
+
+                                                {tags.length > 0 && (
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {tags.map(t => <span key={t} className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-700 font-bold">{t}</span>)}
+                                                        {isLow && <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800 font-bold">低於警戒 ({item.警戒值})</span>}
+                                                    </div>
+                                                )}
+
+                                                {item.序號 && (
+                                                    <div className="text-[11px] font-mono-code text-slate-400 break-all bg-slate-900 p-1.5 rounded border border-slate-800">
+                                                        <i className="fa-solid fa-barcode mr-1.5 text-slate-500"></i>{item.序號}
+                                                    </div>
+                                                )}
+                                                {item.備註 && (
+                                                    <div className="text-[11px] text-slate-400 break-all">
+                                                        <i className="fa-solid fa-comment mr-1.5 text-slate-500"></i>{item.備註}
+                                                    </div>
+                                                )}
+
+                                                {/* 快速帶入出入庫按鈕 */}
+                                                <div className="pt-1.5 flex gap-2">
+                                                    <button 
+                                                        onClick={() => onQuickNavigateToForm('IN', item)}
+                                                        className="flex-1 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 text-xs font-bold transition"
+                                                    >
+                                                        <i className="fa-solid fa-plus mr-1"></i>入庫
+                                                    </button>
+                                                    <button 
+                                                        onClick={() => onQuickNavigateToForm('OUT', item)}
+                                                        className="flex-1 py-1.5 rounded-lg bg-orange-600/20 hover:bg-orange-600 text-orange-300 hover:text-white border border-orange-500/40 text-xs font-bold transition"
+                                                    >
+                                                        <i className="fa-solid fa-minus mr-1"></i>出庫
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })
+                                )}
+
+                                <button 
+                                    onClick={() => onQuickNavigateToForm('IN', { 倉庫: selectedSlot.warehouse, 地點: selectedSlot.location, 位置: selectedSlot.positionLabel })}
+                                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center justify-center gap-1.5 mt-2"
+                                >
+                                    <i className="fa-solid fa-plus-circle"></i>
+                                    <span>新增其他物品到此儲位</span>
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // === 自訂標籤輸入器元件 ===
         const TagEditor = ({ tagsString, onChange }) => {
             const [text, setText] = useState('');
             const tags = parseTags(tagsString);
@@ -134,6 +1260,7 @@
             );
         };
 
+        // === 掃描器元件 ===
         const Scanner = ({ onScan, onClose }) => {
             const [lastScanned, setLastScanned] = useState(null);
             const scannerRef = useRef(null);
@@ -194,8 +1321,10 @@
             );
         };
 
+        // === 主應用程式 ===
         const App = () => {
             const [page, setPage] = useState('list');
+            const [viewMode, setViewMode] = useState('3d'); // '3d' 層架視圖 或 'card' 卡片清單
             const [inventory, setInventory] = useState([]);
             const [logs, setLogs] = useState([]);
             const [loading, setLoading] = useState(false);
@@ -242,7 +1371,7 @@
             }, [isTimeManual]);
 
             useEffect(() => {
-                if (page === 'list' && listRef.current && !search && inventory.length > 0) {
+                if (page === 'list' && viewMode === 'card' && listRef.current && !search && inventory.length > 0) {
                     const sortable = new Sortable(listRef.current, {
                         animation: 250, handle: '.drag-handle', ghostClass: 'sortable-ghost', dragClass: 'sortable-drag', delay: 100, delayOnTouchOnly: true,
                         onEnd: (evt) => { 
@@ -252,7 +1381,7 @@
                     });
                     return () => sortable.destroy();
                 }
-            }, [page, search, inventory]);
+            }, [page, viewMode, search, inventory]);
 
             const uniqueOptions = useMemo(() => {
                 const warehouses = [...new Set(inventory.map(i => i.倉庫).filter(Boolean))];
@@ -345,7 +1474,29 @@
             };
 
             const handleRefreshLogs = () => { setLogFilter({ keyword: '', date: '', type: '', category: '' }); loadLogs(); };
-            const handleRefreshInventory = () => { loadData(true); };
+            
+            const handleRefreshInventory = () => { 
+                setSearch(''); 
+                setCategoryFilter(''); 
+                loadData(true); 
+            };
+
+            // 從 3D 層架儲位點擊快速跳轉到出入庫作業並自動帶入欄位
+            const handleQuickNavigateToForm = (actionType, item) => {
+                setGlobalSettings(prev => ({ ...prev, type: actionType }));
+                setQuickItem({
+                    barcode: '',
+                    name: item.品名 || '',
+                    qty: 1,
+                    warehouse: item.倉庫 || '',
+                    location: item.地點 || '',
+                    position: item.位置 || '',
+                    minStock: item.警戒值 || 5,
+                    note: '',
+                    category: item.分類 || ''
+                });
+                setPage('form');
+            };
 
             const countSerials = (str) => !str ? 1 : (str.split(/[\n,]+/).filter(s => s.trim() !== "").length || 1);
 
@@ -451,9 +1602,18 @@
 
             const filteredGroupedInventory = groupedInventory.filter(g => {
                 const itemTags = parseTags(g.分類);
-                return (g.品名.toLowerCase().includes(search.toLowerCase()) || 
-                g.details.some(d => (d.序號 && d.序號.toString().includes(search)) || (d.地點 && d.地點.toLowerCase().includes(search.toLowerCase())))) &&
-                (!categoryFilter || itemTags.includes(categoryFilter));
+                const dummyItem = {
+                    品名: g.品名,
+                    分類: g.分類,
+                    數量: g.總數量,
+                    警戒值: g.警戒值,
+                    序號: g.details.map(d => d.序號).join(' '),
+                    倉庫: g.details.map(d => d.倉庫).join(' '),
+                    地點: g.details.map(d => d.地點).join(' '),
+                    位置: g.details.map(d => d.位置).join(' '),
+                    備註: g.details.map(d => d.備註).join(' ')
+                };
+                return (!search.trim() || fuzzyMatchItem(dummyItem, '', search)) && (!categoryFilter || itemTags.includes(categoryFilter));
             });
             
             const lowStockGroups = groupedInventory.filter(g => g.總數量 < g.警戒值);
@@ -468,7 +1628,7 @@
 
             const filteredLogs = processedLogs.filter(log => {
                 const sn = log.序號 || log.相關序號 || '';
-                const matchKeyword = !logFilter.keyword || (log.品名 && log.品名.includes(logFilter.keyword)) || (sn && sn.includes(logFilter.keyword));
+                const matchKeyword = !logFilter.keyword.trim() || fuzzyMatchItem({ 品名: log.品名, 序號: sn }, '', logFilter.keyword);
                 const logDateStr = new Date(log.時間).toISOString().slice(0, 10);
                 const matchDate = !logFilter.date || logDateStr === logFilter.date;
                 const matchType = !logFilter.type || log.類型 === logFilter.type;
@@ -477,7 +1637,7 @@
             });
 
             const navItems = [
-                { id: 'list', icon: 'fa-list', label: '庫存清單' },
+                { id: 'list', icon: 'fa-cubes', label: '3D 倉庫' },
                 { id: 'alert', icon: 'fa-triangle-exclamation', label: '庫存告警' },
                 { id: 'form', icon: 'fa-pen-to-square', label: '出入庫作業' },
                 { id: 'history', icon: 'fa-clock-rotate-left', label: '異動紀錄' }
@@ -487,32 +1647,68 @@
                 <div className="min-h-screen bg-gray-50 flex flex-col md:flex-row text-gray-800">
                     
                     {/* 桌面側邊欄 */}
-                    <aside className="hidden md:flex flex-col w-64 bg-slate-900 text-white h-screen sticky top-0 shadow-2xl z-40 flex-shrink-0">
-                        <div className="p-6 border-b border-slate-800 flex items-center gap-3"><i className="fa-solid fa-boxes-stacked text-2xl text-blue-500"></i><h1 className="text-xl font-bold tracking-tight">庫存系統</h1></div>
-                        <nav className="flex-1 p-4 space-y-2">
+                    <aside className="hidden md:flex flex-col w-60 bg-slate-900 text-white h-screen sticky top-0 shadow-2xl z-40 flex-shrink-0 border-r border-slate-800">
+                        <div className="p-5 border-b border-slate-800 flex items-center gap-3">
+                            <div className="bg-amber-500 text-slate-950 p-2 rounded-xl shadow">
+                                <i className="fa-solid fa-boxes-stacked text-lg"></i>
+                            </div>
+                            <div>
+                                <h1 className="text-lg font-bold tracking-tight">3D 庫存系統</h1>
+                                <span className="text-[10px] font-mono-code text-amber-400">WEBGL WAREHOUSE</span>
+                            </div>
+                        </div>
+                        <nav className="flex-1 p-3.5 space-y-2">
                             {navItems.map(item => (
-                                <button key={item.id} onClick={() => { setPage(item.id); if(item.id === 'history') loadLogs(); }} className={`w-full flex items-center p-3 rounded-xl transition-all ${page === item.id ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
-                                    <i className={`fa-solid ${item.icon} w-6 text-center text-lg`}></i><span className="ml-3 font-medium">{item.label}</span>{item.id === 'alert' && lowStockGroups.length > 0 && <span className="ml-auto bg-red-500 text-[10px] px-2 py-0.5 rounded-full text-white">{lowStockGroups.length}</span>}
+                                <button key={item.id} onClick={() => { setPage(item.id); if(item.id === 'history') loadLogs(); }} className={`w-full flex items-center p-3 rounded-xl transition-all ${page === item.id ? 'bg-amber-500 text-slate-950 font-bold shadow-lg' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
+                                    <i className={`fa-solid ${item.icon} w-6 text-center text-base`}></i>
+                                    <span className="ml-2.5 text-sm">{item.label}</span>
+                                    {item.id === 'alert' && lowStockGroups.length > 0 && (
+                                        <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${page === item.id ? 'bg-slate-950 text-amber-400' : 'bg-red-500 text-white'}`}>
+                                            {lowStockGroups.length}
+                                        </span>
+                                    )}
                                 </button>
                             ))}
                         </nav>
-                        <div className="p-6 border-t border-slate-800 text-center"><div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[10px] uppercase tracking-widest ${syncStatus === 'synced' ? 'bg-green-500/10 text-green-500' : 'bg-yellow-500/10 text-yellow-500'}`}><span className={`w-2 h-2 rounded-full ${syncStatus === 'synced' ? 'bg-green-500' : 'bg-yellow-500 animate-pulse'}`}></span>{syncStatus === 'synced' ? 'Online' : 'Syncing'}</div></div>
+                        <div className="p-5 border-t border-slate-800 text-center">
+                            <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[10px] uppercase tracking-widest ${syncStatus === 'synced' ? 'bg-green-500/10 text-green-500' : 'bg-amber-500/10 text-amber-400'}`}>
+                                <span className={`w-2 h-2 rounded-full ${syncStatus === 'synced' ? 'bg-green-500' : 'bg-amber-400 animate-pulse'}`}></span>
+                                {syncStatus === 'synced' ? 'Google Sheets 已同步' : '雲端連線就緒'}
+                            </div>
+                        </div>
                     </aside>
 
                     {/* 主內容區 */}
-                    <main className="flex-1 flex flex-col min-w-0 bg-slate-50 relative h-screen overflow-hidden">
+                    <main className="flex-1 flex flex-col min-w-0 bg-slate-100 relative h-screen overflow-hidden">
                         
                         {/* 手機版 Header */}
-                        <div className="md:hidden bg-blue-700 text-white p-4 sticky top-0 z-20 shadow flex justify-between items-center flex-none">
-                            <h1 className="font-bold text-lg flex items-center"><i className="fa-solid fa-warehouse mr-2"></i>庫存管理 {syncStatus !== 'idle' && (<span className="ml-3 sync-indicator text-blue-100"><span className={`sync-dot ${syncStatus}`}></span> {syncStatus === 'syncing' ? '更新...' : syncStatus === 'synced' ? 'OK' : 'Err'}</span>)}</h1>
-                            {loading && <div className="loader border-white border-t-transparent absolute right-4"></div>}
+                        <div className="md:hidden bg-slate-900 text-white p-3.5 sticky top-0 z-20 shadow flex justify-between items-center flex-none border-b border-slate-800">
+                            <h1 className="font-bold text-base flex items-center gap-2">
+                                <span className="bg-amber-500 text-slate-950 px-1.5 py-0.5 rounded text-xs font-black">3D</span>
+                                <span>倉庫庫存系統</span>
+                                {syncStatus !== 'idle' && (
+                                    <span className="ml-2 sync-indicator text-slate-300">
+                                        <span className={`sync-dot ${syncStatus}`}></span>
+                                    </span>
+                                )}
+                            </h1>
+                            {loading && <div className="loader"></div>}
                         </div>
 
                         {/* 桌面版 Topbar */}
-                        <div className="hidden md:flex bg-white p-4 shadow-sm justify-between items-center border-b flex-none"><div className="font-bold text-gray-700 text-lg">{page === 'list' ? '庫存總覽' : page === 'alert' ? '庫存告警' : page === 'form' ? '批量作業' : '歷史紀錄'}</div><div className="flex items-center gap-4">{loading && <div className="loader border-blue-600 border-t-transparent"></div>}<div className="text-sm text-gray-500">{getCurrentDateTime().replace('T', ' ')}</div></div></div>
+                        <div className="hidden md:flex bg-slate-900 text-white px-6 py-3 shadow-sm justify-between items-center border-b border-slate-800 flex-none">
+                            <div className="font-bold text-base flex items-center gap-2">
+                                <span>{page === 'list' ? '3D 倉庫層架空間視覺化' : page === 'alert' ? '低庫存安全告警' : page === 'form' ? '批量出入庫作業' : '雲端異動紀錄'}</span>
+                                <span className="text-[10px] font-mono-code bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">LIVE SYNC</span>
+                            </div>
+                            <div className="flex items-center gap-4">
+                                {loading && <div className="loader"></div>}
+                                <div className="text-xs font-mono-code text-slate-400">{getCurrentDateTime().replace('T', ' ')}</div>
+                            </div>
+                        </div>
 
                         {/* 內容區域 */}
-                        <div className="flex-1 overflow-y-auto p-3 md:p-8 pb-28 md:pb-8 flex flex-col relative">
+                        <div className={`flex-1 overflow-y-auto flex flex-col relative ${page === 'list' && viewMode === '3d' ? 'p-2 md:p-4 pb-24 md:pb-4' : 'p-3 md:p-6 pb-28 md:pb-6'}`}>
                             
                             {scanning && <Scanner onScan={handleCameraScan} onClose={() => { setScanning(false); setPage('form'); }} />}
                             <input type="file" ref={fileInputRef} onChange={handleFileImport} className="hidden" accept=".xlsx,.xls,.csv" />
@@ -547,59 +1743,110 @@
                             <datalist id="list-categories">{uniqueOptions.categories.map((v, i) => <option key={i} value={v} />)}</datalist>
 
                             {page === 'list' && (
-                                <div className="space-y-4 flex-1">
-                                    <div className="flex gap-2 max-w-4xl">
-                                        <input type="text" placeholder="搜尋..." className="w-full px-4 py-2 border rounded-lg shadow-sm" value={search} onChange={e => setSearch(e.target.value)} />
-                                        <select className="p-2 border rounded-lg shadow-sm bg-white font-medium text-gray-700 text-sm md:text-base hidden sm:block" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
+                                <div className="space-y-2.5 flex-1 flex flex-col">
+                                    {/* 頂部模糊搜尋與視圖切換列 */}
+                                    <div className="flex flex-wrap gap-2 items-center bg-slate-900 p-2 rounded-2xl shadow-md border border-slate-800">
+                                        <div className="relative flex-1 min-w-[200px]">
+                                            <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-2.5 text-amber-400 text-sm"></i>
+                                            <input 
+                                                type="text" 
+                                                placeholder="模糊搜尋品名、序號、地點或層架儲位..." 
+                                                className="w-full pl-9 pr-8 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-amber-500" 
+                                                value={search} 
+                                                onChange={e => setSearch(e.target.value)} 
+                                            />
+                                            {search && (
+                                                <button onClick={() => setSearch('')} className="absolute right-2.5 top-2 text-slate-400 hover:text-white text-xs">
+                                                    <i className="fa-solid fa-circle-xmark"></i>
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        <select className="py-1.5 px-2.5 border border-slate-700 rounded-xl bg-slate-950 font-medium text-slate-200 text-xs sm:text-sm hidden sm:block" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
                                             <option value="">所有標籤</option>
                                             {uniqueOptions.categories.map((c, i) => <option key={i} value={c}>{c}</option>)}
                                         </select>
-                                        <button onClick={handleRefreshInventory} className="bg-white border text-gray-700 px-4 rounded-lg shadow-sm hover:bg-gray-50" title="重整"><i className="fa-solid fa-rotate-right"></i></button>
-                                        <button onClick={() => fileInputRef.current.click()} className="hidden sm:block bg-purple-600 text-white px-4 rounded-lg shadow hover:bg-purple-700" title="匯入"><i className="fa-solid fa-file-import"></i></button>
-                                        <button onClick={() => exportData(inventory, '庫存')} className="bg-green-600 text-white px-4 rounded-lg shadow hover:bg-green-700" title="匯出"><i className="fa-solid fa-file-export"></i></button>
+
+                                        {/* 3D 層架 / 卡片清單 切換開關 */}
+                                        <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
+                                            <button 
+                                                onClick={() => setViewMode('3d')} 
+                                                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${viewMode === '3d' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'}`}
+                                            >
+                                                <i className="fa-solid fa-cube"></i> 3D層架
+                                            </button>
+                                            <button 
+                                                onClick={() => setViewMode('card')} 
+                                                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${viewMode === 'card' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                                            >
+                                                <i className="fa-solid fa-grip"></i> 清單
+                                            </button>
+                                        </div>
+
+                                        <button onClick={handleRefreshInventory} className="bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-xl hover:bg-slate-700 transition text-xs" title="重整並清空搜尋"><i className="fa-solid fa-rotate-right"></i></button>
+                                        <button onClick={() => fileInputRef.current.click()} className="hidden sm:block bg-purple-600 text-white px-3 py-1.5 rounded-xl shadow hover:bg-purple-700 text-xs" title="匯入"><i className="fa-solid fa-file-import"></i></button>
+                                        <button onClick={() => exportData(inventory, '庫存')} className="bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow hover:bg-emerald-700 text-xs" title="匯出"><i className="fa-solid fa-file-export"></i></button>
                                     </div>
-                                    <select className="w-full p-2 border rounded-lg shadow-sm bg-white font-medium text-gray-700 text-sm sm:hidden" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
+
+                                    <select className="w-full p-2 border rounded-xl shadow-sm bg-white font-medium text-gray-700 text-xs sm:hidden" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
                                         <option value="">所有標籤過濾</option>
                                         {uniqueOptions.categories.map((c, i) => <option key={i} value={c}>{c}</option>)}
                                     </select>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" ref={listRef}>
-                                        {filteredGroupedInventory.map((group, idx) => {
-                                            const tags = parseTags(group.分類);
-                                            return (
-                                            <div key={group.品名} data-id={group.品名} className="bg-white p-4 rounded-xl shadow-sm border relative overflow-hidden flex flex-col hover:border-blue-300 transition-colors">
-                                                <div className="flex justify-between items-start border-b pb-2 mb-2">
-                                                    <div className="flex items-center gap-2">
-                                                        {!search && <i className="fa-solid fa-grip-lines text-gray-300 cursor-grab drag-handle py-2"></i>}
-                                                        <div>
-                                                            <h3 className="font-bold text-gray-800 text-lg line-clamp-2">{group.品名}</h3>
-                                                            {tags.length > 0 && (
-                                                                <div className="flex flex-wrap gap-1 mt-1">
-                                                                    {tags.map(t => <span key={t} className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded border border-indigo-100 font-bold">{t}</span>)}
+
+                                    {/* 模式一：3D 層架視覺化模式 */}
+                                    {viewMode === '3d' && (
+                                        <Warehouse3DViewer 
+                                            inventory={inventory} 
+                                            search={search}
+                                            setSearch={setSearch}
+                                            categoryFilter={categoryFilter}
+                                            onQuickNavigateToForm={handleQuickNavigateToForm}
+                                        />
+                                    )}
+
+                                    {/* 模式二：傳統卡片清單模式 */}
+                                    {viewMode === 'card' && (
+                                        <>
+                                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" ref={listRef}>
+                                                {filteredGroupedInventory.map((group, idx) => {
+                                                    const tags = parseTags(group.分類);
+                                                    return (
+                                                    <div key={group.品名} data-id={group.品名} className="bg-white p-4 rounded-xl shadow-sm border relative overflow-hidden flex flex-col hover:border-blue-300 transition-colors">
+                                                        <div className="flex justify-between items-start border-b pb-2 mb-2">
+                                                            <div className="flex items-center gap-2">
+                                                                {!search && <i className="fa-solid fa-grip-lines text-gray-300 cursor-grab drag-handle py-2"></i>}
+                                                                <div>
+                                                                    <h3 className="font-bold text-gray-800 text-lg line-clamp-2">{group.品名}</h3>
+                                                                    {tags.length > 0 && (
+                                                                        <div className="flex flex-wrap gap-1 mt-1">
+                                                                            {tags.map(t => <span key={t} className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded border border-indigo-100 font-bold">{t}</span>)}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    <div className="text-right flex-shrink-0 ml-2">
-                                                        <div className={`text-3xl font-bold ${group.總數量 < group.警戒值 ? 'text-red-600' : 'text-blue-600'}`}>{group.總數量}</div>
-                                                        {group.總數量 < group.警戒值 && <span className="text-xs bg-red-100 text-red-600 px-1 rounded font-bold">低於: {group.警戒值}</span>}
-                                                    </div>
-                                                </div>
-                                                <div className="space-y-2 flex-1 overflow-y-auto max-h-48 custom-scrollbar">
-                                                    {group.details.map((detail, dIdx) => (
-                                                        <div key={dIdx} className="text-sm text-gray-600 bg-gray-50 p-2 rounded border border-gray-100">
-                                                            <div className="flex justify-between items-start">
-                                                                <div className="flex items-start gap-2"><i className="fa-solid fa-map-pin text-gray-400 mt-1"></i><span className="font-medium break-all">{[detail.倉庫, detail.地點, detail.位置].filter(Boolean).join(' / ') || '未指定位置'}</span></div>
-                                                                <span className="font-bold bg-white px-2 rounded border border-gray-200 text-gray-700 flex-shrink-0">x{detail.數量}</span>
                                                             </div>
-                                                            {detail.序號 && <div className="text-xs text-gray-500 mt-1 ml-5 break-all font-mono"><i className="fa-solid fa-barcode mr-1"></i>{detail.序號}</div>}
-                                                            {detail.備註 && <div className="text-xs text-gray-400 mt-1 ml-5 break-all"><i className="fa-solid fa-comment mr-1"></i>{detail.備註}</div>}
+                                                            <div className="text-right flex-shrink-0 ml-2">
+                                                                <div className={`text-3xl font-bold ${group.總數量 < group.警戒值 ? 'text-red-600' : 'text-blue-600'}`}>{group.總數量}</div>
+                                                                {group.總數量 < group.警戒值 && <span className="text-xs bg-red-100 text-red-600 px-1 rounded font-bold">低於: {group.警戒值}</span>}
+                                                            </div>
                                                         </div>
-                                                    ))}
-                                                </div>
+                                                        <div className="space-y-2 flex-1 overflow-y-auto max-h-48 custom-scrollbar">
+                                                            {group.details.map((detail, dIdx) => (
+                                                                <div key={dIdx} className="text-sm text-gray-600 bg-gray-50 p-2 rounded border border-gray-100">
+                                                                    <div className="flex justify-between items-start">
+                                                                        <div className="flex items-start gap-2"><i className="fa-solid fa-map-pin text-gray-400 mt-1"></i><span className="font-medium break-all">{[detail.倉庫, detail.地點, detail.位置].filter(Boolean).join(' / ') || '未指定位置'}</span></div>
+                                                                        <span className="font-bold bg-white px-2 rounded border border-gray-200 text-gray-700 flex-shrink-0">x{detail.數量}</span>
+                                                                    </div>
+                                                                    {detail.序號 && <div className="text-xs text-gray-500 mt-1 ml-5 break-all font-mono"><i className="fa-solid fa-barcode mr-1"></i>{detail.序號}</div>}
+                                                                    {detail.備註 && <div className="text-xs text-gray-400 mt-1 ml-5 break-all"><i className="fa-solid fa-comment mr-1"></i>{detail.備註}</div>}
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )})}
                                             </div>
-                                        )})}
-                                    </div>
-                                    {filteredGroupedInventory.length === 0 && <div className="text-center text-gray-400 mt-20"><i className="fa-solid fa-box-open text-4xl mb-3 block text-gray-300"></i>無匹配庫存項目</div>}
+                                            {filteredGroupedInventory.length === 0 && <div className="text-center text-gray-400 mt-20"><i className="fa-solid fa-box-open text-4xl mb-3 block text-gray-300"></i>無匹配庫存項目</div>}
+                                        </>
+                                    )}
                                 </div>
                             )}
 
@@ -637,7 +1884,7 @@
 
                             {page === 'form' && (
                                 <div className="flex flex-col flex-1 max-w-3xl mx-auto w-full relative">
-                                    {/* 上方表單：更緊湊的版面設計 */}
+                                    {/* 上方表單 */}
                                     <div className="bg-white p-3 md:p-8 rounded-xl shadow-sm border border-gray-100 space-y-3 md:space-y-4 mb-3 md:mb-5 flex-none">
                                         
                                         {/* 電腦版模式選擇 */}
@@ -665,7 +1912,7 @@
                                         {/* 異動者 (獨立一排) */}
                                         <input type="text" placeholder="異動者 (操作人員)" className="w-full p-2 md:p-3 border rounded-lg bg-gray-50 text-xs md:text-sm" value={globalSettings.modifier} onChange={e => setGlobalSettings({...globalSettings, modifier: e.target.value})} />
                                         
-                                        {/* 快速輸入區：縮減 Padding 與間距 */}
+                                        {/* 快速輸入區 */}
                                         <div className="p-3 md:p-4 bg-slate-50 rounded-lg border border-slate-200 space-y-2 md:space-y-3">
                                             <div className="flex gap-2">
                                                 <div className="relative flex-1 flex">
@@ -697,7 +1944,7 @@
                                         </div>
                                     </div>
 
-                                    {/* 下方清單：讓它填滿剩餘空間並內部滾動 */}
+                                    {/* 下方清單 */}
                                     <div className="flex-1 overflow-y-auto pb-24 space-y-2 min-h-[250px] custom-scrollbar pr-1">
                                         {batchCart.map((item, idx) => {
                                             const tags = parseTags(item.category);
@@ -722,7 +1969,7 @@
                                     </div>
 
                                     {batchCart.length > 0 && (
-                                        <div className="fixed bottom-20 md:bottom-8 left-4 right-4 md:left-64 md:right-8 md:w-96 z-20 flex justify-center">
+                                        <div className="fixed bottom-20 md:bottom-8 left-4 right-4 md:left-60 md:right-8 md:w-96 z-20 flex justify-center">
                                             <button onClick={handleBatchSubmit} className={`w-full max-w-lg py-3.5 md:py-4 rounded-xl text-white font-bold shadow-2xl text-base md:text-lg flex items-center justify-center gap-3 transition transform active:scale-95 ${globalSettings.type === 'IN' ? 'bg-gradient-to-r from-blue-600 to-blue-500' : globalSettings.type === 'OUT' ? 'bg-gradient-to-r from-orange-600 to-orange-500' : 'bg-gradient-to-r from-purple-600 to-purple-500'}`}><i className="fa-solid fa-paper-plane"></i> 確認送出 ({batchCart.length} 筆)</button>
                                         </div>
                                     )}
@@ -791,10 +2038,13 @@
 
                         </div>
 
-                        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 flex justify-around py-3 text-[10px] font-black text-slate-400 z-[50] shadow-[0_-10px_20px_-5px_rgba(0,0,0,0.05)] pb-6">
+                        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-800 flex justify-around py-2.5 text-[10px] font-black text-slate-400 z-[50] shadow-[0_-10px_20px_-5px_rgba(0,0,0,0.25)] pb-5">
                             {navItems.map(item => (
-                                <button key={item.id} onClick={() => { setPage(item.id); if(item.id === 'history') loadLogs(); }} className={`flex flex-col items-center transition-all ${page === item.id ? 'text-blue-600 scale-110' : 'text-slate-300'}`}>
-                                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center mb-1 ${page === item.id ? 'bg-blue-600 text-white shadow-lg shadow-blue-200' : 'bg-slate-50'}`}><i className={`fa-solid ${item.icon} text-sm`}></i></div><span className="uppercase tracking-tighter">{item.label.substring(2)}</span>
+                                <button key={item.id} onClick={() => { setPage(item.id); if(item.id === 'history') loadLogs(); }} className={`flex flex-col items-center transition-all ${page === item.id ? 'text-amber-400 scale-105' : 'text-slate-400'}`}>
+                                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center mb-1 ${page === item.id ? 'bg-amber-500 text-slate-950 shadow-lg' : 'bg-slate-800'}`}>
+                                        <i className={`fa-solid ${item.icon} text-sm`}></i>
+                                    </div>
+                                    <span>{item.label}</span>
                                 </button>
                             ))}
                         </nav>
