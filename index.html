@@ -264,35 +264,22 @@
         // =========================================================================
         // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
         // =========================================================================
-        const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm }) => {
+        const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts }) => {
             const mountRef = useRef(null);
             const labelsOverlayRef = useRef(null);
 
             const [selectedWarehouse, setSelectedWarehouse] = useState('');
             const [selectedSlot, setSelectedSlot] = useState(null);
             const [isDesignerOpen, setIsDesignerOpen] = useState(false);
+            const [isCameraLocked, setIsCameraLocked] = useState(false);
 
-            // 儲存各倉庫「地點(層架)」的自訂 3D 座標與規格設定 { "倉庫__地點": { x, z, rotation, levels, cols } }
-            const [rackLayouts, setRackLayouts] = useState(() => {
-                try {
-                    const saved = localStorage.getItem(RACK_LAYOUT_STORAGE_KEY);
-                    return saved ? JSON.parse(saved) : {};
-                } catch (e) {
-                    return {};
-                }
-            });
-
-            useEffect(() => {
-                try {
-                    localStorage.setItem(RACK_LAYOUT_STORAGE_KEY, JSON.stringify(rackLayouts));
-                } catch (e) {}
-            }, [rackLayouts]);
-
-            // 取得所有倉庫清單
+            // 取得所有倉庫清單 (整合庫存資料與自訂層架配置中的倉庫)
             const warehouses = useMemo(() => {
-                const list = [...new Set(inventory.map(i => i.倉庫 || '預設倉庫'))];
+                const invWhs = inventory.map(i => i.倉庫 || '預設倉庫');
+                const customWhs = Object.keys(rackLayouts).map(k => k.split('__')[0]).filter(Boolean);
+                const list = [...new Set([...invWhs, ...customWhs])];
                 return list.length > 0 ? list : ['預設倉庫'];
-            }, [inventory]);
+            }, [inventory, rackLayouts]);
 
             // 確保預設選中第一個倉庫 (或搜尋命中的倉庫)
             useEffect(() => {
@@ -307,37 +294,41 @@
                 const currentHasMatch = inventory.some(item => {
                     const wh = item.倉庫 || '預設倉庫';
                     if (wh !== selectedWarehouse) return false;
-                    return fuzzyMatchItem(item, `${item.地點}-${item.位置}`, search);
+                    const slotCode = `${item.地點 || ''}-${item.位置 || ''}`;
+                    return fuzzyMatchItem(item, slotCode, search);
                 });
                 if (!currentHasMatch) {
-                    const firstMatchItem = inventory.find(item => fuzzyMatchItem(item, `${item.地點}-${item.位置}`, search));
-                    if (firstMatchItem) {
-                        setSelectedWarehouse(firstMatchItem.倉庫 || '預設倉庫');
+                    const matchItem = inventory.find(item => {
+                        const slotCode = `${item.地點 || ''}-${item.位置 || ''}`;
+                        return fuzzyMatchItem(item, slotCode, search);
+                    });
+                    if (matchItem) {
+                        setSelectedWarehouse(matchItem.倉庫 || '預設倉庫');
                     }
                 }
-            }, [search, inventory]);
+            }, [search, inventory, selectedWarehouse]);
 
-            // 取得指定倉庫與地點的預設或自訂 3D 層架配置
+            // 取得指定倉庫與地點的預設或自訂 3D 層架配置 (座標以左牆與後牆交界角落為 0,0 原點)
             const getRackConfig = useCallback((whName, locName, indexInWh) => {
                 const key = `${whName}__${locName}`;
                 if (rackLayouts[key]) {
                     return rackLayouts[key];
                 }
-                // 預設自動擺放模板 (L型靠牆 + 中島排列，貼近真實倉庫動線)
+                // 預設自動擺放模板 (0m 代表緊貼牆壁內側)
                 const presets = [
-                    { x: -4.2, z: 0.6, rotation: 90, levels: 4, cols: 3 },
-                    { x: -0.5, z: -3.6, rotation: 0, levels: 4, cols: 3 },
-                    { x: 1.5, z: 1.0, rotation: 90, levels: 4, cols: 2 },
-                    { x: 4.2, z: 0.6, rotation: 90, levels: 4, cols: 3 },
-                    { x: -0.5, z: 3.6, rotation: 0, levels: 3, cols: 3 }
+                    { x: 0, z: 3.2, rotation: 90, levels: 4, cols: 3 },   // 緊貼左牆
+                    { x: 3.2, z: 0, rotation: 0, levels: 4, cols: 3 },    // 緊貼後牆 (與第一座呈L型)
+                    { x: 5.5, z: 4.5, rotation: 90, levels: 4, cols: 2 }, // 中央走道中島
+                    { x: 8.5, z: 3.2, rotation: 90, levels: 4, cols: 3 }, // 右側區域
+                    { x: 3.2, z: 7.5, rotation: 0, levels: 3, cols: 3 }   // 前方區域
                 ];
                 if (indexInWh < presets.length) {
                     return presets[indexInWh];
                 }
                 const extraIdx = indexInWh - presets.length;
                 return {
-                    x: -3 + (extraIdx % 3) * 3,
-                    z: -1.5 + Math.floor(extraIdx / 3) * 2.5,
+                    x: 1.5 + (extraIdx % 3) * 3.2,
+                    z: 2.0 + Math.floor(extraIdx / 3) * 2.5,
                     rotation: 0,
                     levels: 4,
                     cols: 3
@@ -353,11 +344,73 @@
                 }));
             };
 
+            // 批次更新層架的多個屬性 (用於一鍵靠牆對齊)
+            const updateRackMultiProps = (whName, locName, indexInWh, updates) => {
+                const key = `${whName}__${locName}`;
+                const current = getRackConfig(whName, locName, indexInWh);
+                setRackLayouts(prev => ({
+                    ...prev,
+                    [key]: { ...current, ...updates }
+                }));
+            };
+
+            // 新增層架功能
+            const handleAddNewRack = async () => {
+                const { value: rackName } = await Swal.fire({
+                    title: '新增 3D 層架',
+                    input: 'text',
+                    inputLabel: `在「${selectedWarehouse}」中建立新層架（對應地點名稱）`,
+                    inputPlaceholder: '例如：D架、第2排層架、備品區...',
+                    showCancelButton: true,
+                    confirmButtonText: '建立層架',
+                    cancelButtonText: '取消',
+                    confirmButtonColor: '#f59e0b',
+                    inputValidator: (value) => {
+                        if (!value || !value.trim()) return '請輸入層架名稱！';
+                        const key = `${selectedWarehouse}__${value.trim()}`;
+                        if (rackLayouts[key] || currentRacks.some(r => r.location === value.trim())) {
+                            return '此倉庫已存在相同名稱的層架！';
+                        }
+                    }
+                });
+
+                if (rackName && rackName.trim()) {
+                    const cleanName = rackName.trim();
+                    const key = `${selectedWarehouse}__${cleanName}`;
+                    const nextIdx = currentRacks.length;
+                    const defaultCfg = getRackConfig(selectedWarehouse, cleanName, nextIdx);
+                    setRackLayouts(prev => ({
+                        ...prev,
+                        [key]: { ...defaultCfg, isCustom: true }
+                    }));
+                    Swal.fire({ icon: 'success', title: `已新增層架「${cleanName}」`, timer: 1200, showConfirmButton: false });
+                }
+            };
+
+            // 刪除自訂空白層架
+            const handleDeleteCustomRack = (locName) => {
+                const key = `${selectedWarehouse}__${locName}`;
+                setRackLayouts(prev => {
+                    const next = { ...prev };
+                    delete next[key];
+                    return next;
+                });
+            };
+
             // 將目前倉庫的庫存資料依「地點 (層架)」與「位置 (層數/分區)」結構化
             const currentRacks = useMemo(() => {
                 const whItems = inventory.filter(i => (i.倉庫 || '預設倉庫') === selectedWarehouse);
                 const locMap = {};
 
+                // 1. 先載入使用者自訂的層架 (確保空層架也會顯示)
+                Object.keys(rackLayouts).forEach(key => {
+                    const [wh, loc] = key.split('__');
+                    if (wh === selectedWarehouse && loc && !locMap[loc]) {
+                        locMap[loc] = [];
+                    }
+                });
+
+                // 2. 載入真實庫存資料中的地點
                 whItems.forEach(item => {
                     const loc = item.地點 || '一般層架區';
                     if (!locMap[loc]) locMap[loc] = [];
@@ -366,7 +419,6 @@
 
                 const locNames = Object.keys(locMap);
                 if (locNames.length === 0) {
-                    // 若該倉庫尚無資料，仍顯示一座示範空層架
                     locMap['預設A架'] = [];
                 }
 
@@ -378,12 +430,17 @@
                     const distinctPositions = [...new Set(items.map(i => i.位置 || '第1層'))].sort();
                     const posToCoord = {};
                     distinctPositions.forEach((posStr, pIdx) => {
-                        // 嘗試解析如 "2-1" 或 "L2-2" 或 "第2層" 等格式，否則依序分配到各層各區
                         const numMatch = posStr.match(/(\d+)\s*[-_]\s*(\d+)/);
                         if (numMatch) {
                             const lv = Math.min(cfg.levels, Math.max(1, parseInt(numMatch[1])));
                             const c = Math.min(cfg.cols - 1, Math.max(0, parseInt(numMatch[2]) - 1));
                             posToCoord[posStr] = { level: lv, col: c };
+                        } else if (posStr.includes('左')) {
+                            posToCoord[posStr] = { level: 1, col: 0 };
+                        } else if (posStr.includes('中')) {
+                            posToCoord[posStr] = { level: 1, col: Math.min(cfg.cols - 1, 1) };
+                        } else if (posStr.includes('右')) {
+                            posToCoord[posStr] = { level: 1, col: cfg.cols - 1 };
                         } else {
                             const slotIdx = pIdx % totalSlots;
                             const lv = Math.floor(slotIdx / cfg.cols) + 1;
@@ -428,7 +485,7 @@
                         slots
                     };
                 });
-            }, [inventory, selectedWarehouse, getRackConfig, search, categoryFilter]);
+            }, [inventory, selectedWarehouse, getRackConfig, rackLayouts, search, categoryFilter]);
 
             // 統計目前倉庫的 KPI 與搜尋命中數
             const stats = useMemo(() => {
@@ -477,8 +534,23 @@
                 }
             });
 
+            // 同步視角上鎖狀態至 OrbitControls
+            useEffect(() => {
+                const { controls, cameraAnim } = threeRef.current;
+                if (controls) {
+                    controls.enabled = !isCameraLocked;
+                    if (isCameraLocked) {
+                        cameraAnim.active = false;
+                    }
+                }
+            }, [isCameraLocked]);
+
             // 鏡頭視角切換
             const setCameraPreset = (preset) => {
+                if (isCameraLocked) {
+                    Swal.fire({ icon: 'info', title: '視角已鎖定', text: '請先點擊左下角「解鎖視角」再切換角度', timer: 1500, showConfirmButton: false });
+                    return;
+                }
                 const { camera, controls, cameraAnim } = threeRef.current;
                 if (!camera || !controls) return;
 
@@ -500,16 +572,31 @@
             };
 
             const flyToRack = (rack) => {
+                if (isCameraLocked) {
+                    Swal.fire({ icon: 'info', title: '視角已鎖定', text: '請先點擊左下角「解鎖視角」再移動鏡頭', timer: 1500, showConfirmButton: false });
+                    return;
+                }
                 const { camera, controls, cameraAnim } = threeRef.current;
                 if (!camera || !controls || !rack) return;
+
+                // 計算層架在 3D 世界中的實際中心點
+                const roomW = 14, roomD = 12, wallThickness = 0.12;
+                const slotW = 0.95, rackDepth = 0.72;
+                const rackWidth = rack.cols * slotW;
+                const isRotated90 = (rack.rotation % 180) !== 0;
+                const spanX = isRotated90 ? rackDepth : rackWidth;
+                const spanZ = isRotated90 ? rackWidth : rackDepth;
+
+                const centerX = (-roomW / 2 + wallThickness / 2) + (rack.x || 0) + spanX / 2;
+                const centerZ = (-roomD / 2 + wallThickness / 2) + (rack.z || 0) + spanZ / 2;
 
                 const rad = THREE.MathUtils.degToRad(rack.rotation || 0);
                 const frontOffset = new THREE.Vector3(0, 1.2, 4.2).applyAxisAngle(new THREE.Vector3(0, 1, 0), rad);
 
                 cameraAnim.startPos.copy(camera.position);
                 cameraAnim.startTarget.copy(controls.target);
-                cameraAnim.endTarget.set(rack.x, 1.3, rack.z);
-                cameraAnim.endPos.set(rack.x + frontOffset.x, 2.8, rack.z + frontOffset.z);
+                cameraAnim.endTarget.set(centerX, 1.3, centerZ);
+                cameraAnim.endPos.set(centerX + frontOffset.x, 2.8, centerZ + frontOffset.z);
                 cameraAnim.progress = 0;
                 cameraAnim.active = true;
             };
@@ -603,7 +690,7 @@
                         else if (ud.isSelected) hoveredMesh.material = MATERIALS.selectedHighlightBox;
                         else hoveredMesh.material = new THREE.MeshBasicMaterial({ visible: false });
                         hoveredMesh = null;
-                        renderer.domElement.style.cursor = 'grab';
+                        renderer.domElement.style.cursor = controls.enabled ? 'grab' : 'default';
                     }
 
                     if (intersects.length > 0) {
@@ -706,6 +793,7 @@
 
                 const roomW = 14;
                 const roomD = 12;
+                const wallThickness = 0.12;
                 const hasSearch = search.trim() !== '' || categoryFilter !== '';
 
                 // 瓷磚地板
@@ -730,13 +818,23 @@
                     color: 0xe2e8f0, transparent: true, opacity: 0.22, roughness: 0.9, side: THREE.DoubleSide
                 });
 
-                const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomW, wallHeight, 0.12), wallMat);
+                const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomW, wallHeight, wallThickness), wallMat);
                 backWall.position.set(0, wallHeight / 2, -roomD / 2);
                 warehouseGroup.add(backWall);
 
-                const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, wallHeight, roomD), wallMat);
+                const leftWall = new THREE.Mesh(new THREE.BoxGeometry(wallThickness, wallHeight, roomD), wallMat);
                 leftWall.position.set(-roomW / 2, wallHeight / 2, 0);
                 warehouseGroup.add(leftWall);
+
+                // 在左牆、後牆與地板夾角加上發光原點標記 (0,0)，方便視覺參考
+                const originMarker = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.14, 16, 16),
+                    new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+                );
+                const cornerX = -roomW / 2 + wallThickness / 2;
+                const cornerZ = -roomD / 2 + wallThickness / 2;
+                originMarker.position.set(cornerX, 0.08, cornerZ);
+                warehouseGroup.add(originMarker);
 
                 const elecBox = new THREE.Mesh(
                     new THREE.BoxGeometry(0.16, 0.65, 0.5),
@@ -752,18 +850,25 @@
                 shutter.position.set(roomW / 2, 1.4, -1.2);
                 warehouseGroup.add(shutter);
 
-                // 建構該倉庫的每座角鋼層架
+                // 建構該倉庫的每座角鋼層架 (自動將外框邊緣對齊牆角原點)
                 currentRacks.forEach((rack) => {
-                    const rackGroup = new THREE.Group();
-                    rackGroup.position.set(rack.x || 0, 0, rack.z || 0);
-                    rackGroup.rotation.y = THREE.MathUtils.degToRad(rack.rotation || 0);
-
                     const slotW = 0.95;
                     const rackDepth = 0.72;
                     const levelHeight = 0.66;
                     const baseOffset = 0.14;
                     const rackWidth = rack.cols * slotW;
                     const rackTotalHeight = baseOffset + rack.levels * levelHeight;
+
+                    // 依據旋轉角度計算層架在 X 軸與 Z 軸上的實際佔用寬度，確保 (0, 0) 永遠緊貼牆壁內側
+                    const isRotated90 = (rack.rotation % 180) !== 0;
+                    const spanX = isRotated90 ? rackDepth : rackWidth;
+                    const spanZ = isRotated90 ? rackWidth : rackDepth;
+                    const worldCenterX = cornerX + Math.max(0, rack.x || 0) + spanX / 2;
+                    const worldCenterZ = cornerZ + Math.max(0, rack.z || 0) + spanZ / 2;
+
+                    const rackGroup = new THREE.Group();
+                    rackGroup.position.set(worldCenterX, 0, worldCenterZ);
+                    rackGroup.rotation.y = THREE.MathUtils.degToRad(rack.rotation || 0);
 
                     // 四根灰色角鋼立柱
                     const postGeo = new THREE.BoxGeometry(0.055, rackTotalHeight, 0.055);
@@ -918,15 +1023,15 @@
                 <div className="relative flex-1 w-full min-h-[480px] h-full rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex flex-col">
                     
                     {/* Three.js 3D 渲染畫布 */}
-                    <div ref={mountRef} className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"></div>
+                    <div ref={mountRef} className={`absolute inset-0 w-full h-full ${isCameraLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}></div>
 
                     {/* 3D 空間投影懸浮 HTML 標籤圖層 */}
                     <div ref={labelsOverlayRef} className="absolute inset-0 pointer-events-none overflow-hidden z-10"></div>
 
                     {/* 左上角懸浮：倉庫切換器 & KPI 資訊卡 */}
-                    <div className="absolute top-3 left-3 right-3 sm:right-auto sm:w-[430px] z-20 flex flex-col gap-2 pointer-events-none">
+                    <div className="absolute top-3 left-3 right-3 sm:right-auto sm:w-[440px] z-20 flex flex-col gap-2 pointer-events-none">
                         
-                        {/* 倉庫分頁切換與層架設計按鈕 */}
+                        {/* 倉庫分頁切換與擺放設計按鈕 */}
                         <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
                             <div className="flex items-center bg-slate-900/90 backdrop-blur-md p-1 rounded-xl border border-slate-700/90 shadow-lg overflow-x-auto no-scrollbar max-w-full">
                                 {warehouses.map(wh => {
@@ -961,7 +1066,7 @@
                                 }`}
                             >
                                 <i className="fa-solid fa-up-down-left-right text-amber-400" style={isDesignerOpen ? { color: '#0f172a' } : {}}></i>
-                                <span>層架擺放設計</span>
+                                <span>擺放設計</span>
                             </button>
                         </div>
 
@@ -986,36 +1091,47 @@
                                 </div>
                             </div>
 
-                            {/* 快篩標籤 */}
-                            <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80 overflow-x-auto no-scrollbar">
-                                <span className="text-[11px] text-slate-400 shrink-0">快篩：</span>
-                                <button onClick={() => setSearch('LOW_STOCK')} className="px-2 py-0.5 text-[11px] rounded-md bg-rose-950/90 hover:bg-rose-900 text-rose-300 border border-rose-800 transition whitespace-nowrap flex items-center gap-1">
-                                    <i className="fa-solid fa-triangle-exclamation text-[10px]"></i>低庫存告警
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+                                <button
+                                    onClick={() => setSearch(search === 'LOW_STOCK' ? '' : 'LOW_STOCK')}
+                                    className={`px-2 py-0.5 text-[11px] rounded-md border transition flex items-center gap-1 ${
+                                        search === 'LOW_STOCK'
+                                        ? 'bg-rose-600 text-white border-rose-500 font-bold'
+                                        : 'bg-rose-950/80 hover:bg-rose-900 text-rose-300 border-rose-800'
+                                    }`}
+                                >
+                                    <i className="fa-solid fa-triangle-exclamation text-[10px]"></i>
+                                    <span>低庫存透視</span>
                                 </button>
-                                {currentRacks.slice(0, 3).map(r => (
-                                    <button key={r.id} onClick={() => flyToRack(r)} className="px-2 py-0.5 text-[11px] rounded-md bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 text-slate-300 border border-slate-700 transition whitespace-nowrap">
-                                        定位 {r.location}
-                                    </button>
-                                ))}
-                            </div>
-
-                            {/* 搜尋命中摘要橫幅 */}
-                            {(search.trim() !== '' || categoryFilter !== '') && (
-                                <div className="pt-1.5 border-t border-slate-800 text-xs text-amber-300 flex items-center justify-between gap-2">
-                                    <span className="font-medium truncate">
+                                {(search.trim() !== '' || categoryFilter !== '') && (
+                                    <span className="text-[11px] text-amber-300 font-medium truncate">
                                         {stats.matchedItems > 0
-                                            ? `🎯 命中 ${stats.matchedItems} 項物料（分布於 ${stats.matchedSlots} 個 3D 儲位）`
-                                            : `⚠️ 本倉庫無相符品項`}
+                                            ? `命中 ${stats.matchedItems} 項（${stats.matchedSlots} 個儲位）`
+                                            : '本倉庫無相符品項'}
                                     </span>
-                                    <span className="text-[10px] text-slate-400 shrink-0">未命中已半透明化</span>
-                                </div>
-                            )}
+                                )}
+                            </div>
                         </div>
                     </div>
 
-                    {/* 左下角懸浮：3D 視角切換器 */}
+                    {/* 左下角懸浮：3D 視角切換器與上鎖固定按鈕 */}
                     <div className="absolute bottom-3 left-3 z-20 flex flex-col gap-1.5 pointer-events-none">
-                        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/90 rounded-2xl p-1.5 shadow-xl flex items-center gap-1 pointer-events-auto">
+                        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/90 rounded-2xl p-1.5 shadow-xl flex flex-wrap items-center gap-1 pointer-events-auto">
+                            <button 
+                                onClick={() => setIsCameraLocked(!isCameraLocked)} 
+                                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border ${
+                                    isCameraLocked 
+                                    ? 'bg-rose-600 text-white border-rose-500 shadow-md' 
+                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                                }`}
+                                title={isCameraLocked ? '點擊解鎖 3D 視角旋轉' : '鎖定目前 3D 視角，防止滑鼠誤觸旋轉'}
+                            >
+                                <i className={`fa-solid ${isCameraLocked ? 'fa-lock' : 'fa-lock-open'}`}></i>
+                                <span>{isCameraLocked ? '視角已鎖定' : '鎖定視角'}</span>
+                            </button>
+
+                            <div className="h-4 w-px bg-slate-700 mx-0.5"></div>
+
                             <button onClick={() => setCameraPreset('isometric')} className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-xs font-bold transition flex items-center gap-1">
                                 <i className="fa-solid fa-compass"></i><span>立體總覽</span>
                             </button>
@@ -1027,7 +1143,7 @@
                             </button>
                         </div>
                         <div className="hidden sm:flex items-center gap-2 text-[11px] text-slate-400 bg-slate-950/80 px-3 py-1 rounded-full border border-slate-800/80 w-fit">
-                            <span>🖱️ 左鍵旋轉 ・ 滾輪縮放 ・ 右鍵平移 ・ 點擊儲位格檢視庫存</span>
+                            <span>{isCameraLocked ? '🔒 畫面已固定（仍可點擊儲位查看明細）' : '🖱️ 左鍵旋轉 ・ 滾輪縮放 ・ 右鍵平移 ・ 點擊儲位格檢視庫存'}</span>
                         </div>
                     </div>
 
@@ -1039,14 +1155,27 @@
                                     <i className="fa-solid fa-up-down-left-right"></i>
                                     <span>3D 層架擺放設計器</span>
                                 </div>
-                                <button onClick={() => setIsDesignerOpen(false)} className="p-1 rounded-lg hover:bg-amber-600/40 transition">
+                                <button onClick={() => setIsDesignerOpen(false)} className="p-1 rounded-lg hover:bg-amber-600/40 transition" title="關閉設計器">
                                     <i className="fa-solid fa-xmark"></i>
                                 </button>
                             </div>
 
                             <div className="p-3.5 overflow-y-auto flex-1 space-y-3 custom-scrollbar">
-                                <p className="text-[11px] text-slate-400 bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
-                                    針對倉庫 <strong className="text-amber-400">{selectedWarehouse}</strong> 的各個地點層架，拖曳滑桿調整 <strong className="text-slate-200">X / Z 地面座標</strong> 與 <strong className="text-slate-200">擺放方向</strong>，3D 模型將即時同步移動並自動記憶。
+                                <div className="flex items-center justify-between gap-2 bg-slate-950/90 p-2.5 rounded-xl border border-slate-800">
+                                    <div className="text-xs text-slate-300 truncate">
+                                        倉庫：<strong className="text-amber-400">{selectedWarehouse}</strong>
+                                    </div>
+                                    <button 
+                                        onClick={handleAddNewRack} 
+                                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition flex-shrink-0"
+                                    >
+                                        <i className="fa-solid fa-plus"></i>
+                                        <span>新增層架</span>
+                                    </button>
+                                </div>
+
+                                <p className="text-[11px] text-slate-400 bg-slate-950/60 px-2.5 py-2 rounded-xl border border-slate-800/80">
+                                    已將 <strong className="text-amber-400">左後牆角標記為 (0m, 0m)</strong>。數值設為 <strong className="text-slate-200">0m</strong> 即代表緊貼牆壁，也可使用下方快捷鍵一鍵靠牆！
                                 </p>
 
                                 {currentRacks.map((rack) => (
@@ -1056,26 +1185,58 @@
                                                 <span className="px-1.5 py-0.5 font-mono-code text-xs font-black bg-amber-500 text-slate-950 rounded">地點</span>
                                                 <span className="text-xs font-bold text-white truncate">{rack.location}</span>
                                             </div>
-                                            <button onClick={() => flyToRack(rack)} className="text-[11px] text-amber-400 hover:underline">定位</button>
+                                            <div className="flex items-center gap-2 flex-shrink-0">
+                                                <button onClick={() => flyToRack(rack)} className="text-[11px] text-amber-400 hover:underline">定位</button>
+                                                {rack.items.length === 0 && rackLayouts[rack.id] && (
+                                                    <button onClick={() => handleDeleteCustomRack(rack.location)} className="text-slate-500 hover:text-rose-400 text-xs" title="刪除此空層架">
+                                                        <i className="fa-solid fa-trash-can"></i>
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* 一鍵靠牆快捷按鈕 */}
+                                        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                                            <button 
+                                                onClick={() => updateRackMultiProps(selectedWarehouse, rack.location, rack.indexInWh, { x: 0, rotation: 90 })}
+                                                className="py-1 px-1.5 rounded bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 font-bold border border-slate-700 transition flex items-center justify-center gap-1"
+                                                title="自動轉向並緊貼左側牆壁"
+                                            >
+                                                <i className="fa-solid fa-arrow-left text-[10px]"></i>靠左牆
+                                            </button>
+                                            <button 
+                                                onClick={() => updateRackMultiProps(selectedWarehouse, rack.location, rack.indexInWh, { z: 0, rotation: 0 })}
+                                                className="py-1 px-1.5 rounded bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 font-bold border border-slate-700 transition flex items-center justify-center gap-1"
+                                                title="自動轉向並緊貼後方牆壁"
+                                            >
+                                                <i className="fa-solid fa-arrow-up text-[10px]"></i>靠後牆
+                                            </button>
+                                            <button 
+                                                onClick={() => updateRackMultiProps(selectedWarehouse, rack.location, rack.indexInWh, { x: 4.5, z: 3.5, rotation: 90 })}
+                                                className="py-1 px-1.5 rounded bg-slate-800 hover:bg-sky-500 hover:text-slate-950 text-slate-200 font-bold border border-slate-700 transition flex items-center justify-center gap-1"
+                                                title="移至中央區域作為中島雙面走道架"
+                                            >
+                                                <i className="fa-solid fa-arrows-to-dot text-[10px]"></i>中島擺放
+                                            </button>
                                         </div>
 
                                         <div className="grid grid-cols-2 gap-2 text-[11px]">
                                             <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
                                                 <div className="flex justify-between text-slate-400 mb-1">
-                                                    <span>左右 (X)</span>
-                                                    <span className="font-mono-code text-amber-400">{rack.x}m</span>
+                                                    <span>距左牆 (X)</span>
+                                                    <span className="font-mono-code text-amber-400">{Math.max(0, rack.x)}m</span>
                                                 </div>
-                                                <input type="range" min="-6" max="6" step="0.2" value={rack.x}
+                                                <input type="range" min="0" max="11" step="0.1" value={Math.max(0, rack.x)}
                                                     onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'x', parseFloat(e.target.value))}
                                                     className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer"
                                                 />
                                             </div>
                                             <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
                                                 <div className="flex justify-between text-slate-400 mb-1">
-                                                    <span>前後 (Z)</span>
-                                                    <span className="font-mono-code text-amber-400">{rack.z}m</span>
+                                                    <span>距後牆 (Z)</span>
+                                                    <span className="font-mono-code text-amber-400">{Math.max(0, rack.z)}m</span>
                                                 </div>
-                                                <input type="range" min="-5" max="5" step="0.2" value={rack.z}
+                                                <input type="range" min="0" max="9" step="0.1" value={Math.max(0, rack.z)}
                                                     onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'z', parseFloat(e.target.value))}
                                                     className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer"
                                                 />
@@ -1332,6 +1493,22 @@
             const [search, setSearch] = useState('');
             const [scanning, setScanning] = useState(false);
             
+            // 將層架配置提升至 App 層級，讓出入庫表單的地點下拉選單能即時讀取各層架的層數
+            const [rackLayouts, setRackLayouts] = useState(() => {
+                try {
+                    const saved = localStorage.getItem(RACK_LAYOUT_STORAGE_KEY);
+                    return saved ? JSON.parse(saved) : {};
+                } catch (e) {
+                    return {};
+                }
+            });
+
+            useEffect(() => {
+                try {
+                    localStorage.setItem(RACK_LAYOUT_STORAGE_KEY, JSON.stringify(rackLayouts));
+                } catch (e) {}
+            }, [rackLayouts]);
+
             const [logFilter, setLogFilter] = useState({ keyword: '', date: '', type: '', category: '' });
             const [categoryFilter, setCategoryFilter] = useState('');
             
@@ -1384,15 +1561,32 @@
             }, [page, viewMode, search, inventory]);
 
             const uniqueOptions = useMemo(() => {
-                const warehouses = [...new Set(inventory.map(i => i.倉庫).filter(Boolean))];
-                const locations = [...new Set(inventory.map(i => i.地點).filter(Boolean))];
-                const positions = [...new Set(inventory.map(i => i.位置).filter(Boolean))];
+                const invWarehouses = inventory.map(i => i.倉庫).filter(Boolean);
+                const customWarehouses = Object.keys(rackLayouts).map(k => k.split('__')[0]).filter(Boolean);
+                const warehouses = [...new Set([...invWarehouses, ...customWarehouses])];
+
+                // 根據層架層數動態產生預設地點編號 (例如：1-1, 1-2, 1-3, 1-4...)
+                const maxLevels = Math.max(4, ...Object.values(rackLayouts).map(r => Number(r.levels) || 4));
+                const generatedTierLocations = [];
+                for (let lv = 1; lv <= maxLevels; lv++) {
+                    generatedTierLocations.push(`1-${lv}`);
+                }
+
+                const invLocations = inventory.map(i => i.地點).filter(Boolean);
+                const customLocations = Object.keys(rackLayouts).map(k => k.split('__')[1]).filter(Boolean);
+                const locations = [...new Set([...generatedTierLocations, ...customLocations, ...invLocations])];
+
+                // 位置預設提供「左、中、右」並合併既有資料中的位置
+                const defaultPositions = ['左', '中', '右'];
+                const invPositions = inventory.map(i => i.位置).filter(Boolean);
+                const positions = [...new Set([...defaultPositions, ...invPositions])];
+
                 const names = [...new Set(inventory.map(i => i.品名).filter(Boolean))];
                 const allTags = inventory.flatMap(i => parseTags(i.分類));
                 const logTags = logs.flatMap(l => parseTags(l.分類));
                 const uniqueCategories = [...new Set([...allTags, ...logTags])].sort();
                 return { warehouses, locations, positions, names, categories: uniqueCategories };
-            }, [inventory, logs]);
+            }, [inventory, logs, rackLayouts]);
 
             const groupedInventory = useMemo(() => {
                 const grouped = {};
@@ -1801,6 +1995,8 @@
                                             setSearch={setSearch}
                                             categoryFilter={categoryFilter}
                                             onQuickNavigateToForm={handleQuickNavigateToForm}
+                                            rackLayouts={rackLayouts}
+                                            setRackLayouts={setRackLayouts}
                                         />
                                     )}
 
@@ -1934,8 +2130,8 @@
 
                                             <div className="grid grid-cols-3 gap-2">
                                                 <input list="list-warehouses" placeholder="倉庫" className="p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.warehouse} onChange={e => setQuickItem({...quickItem, warehouse: e.target.value})} />
-                                                <input list="list-locations" placeholder="地點" className="p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.location} onChange={e => setQuickItem({...quickItem, location: e.target.value})} />
-                                                <input list="list-positions" placeholder="位置" className="p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.position} onChange={e => setQuickItem({...quickItem, position: e.target.value})} />
+                                                <input list="list-locations" placeholder="地點 (如 1-1)" className="p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.location} onChange={e => setQuickItem({...quickItem, location: e.target.value})} />
+                                                <input list="list-positions" placeholder="位置 (左/中/右)" className="p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.position} onChange={e => setQuickItem({...quickItem, position: e.target.value})} />
                                             </div>
                                             <div>
                                                 <input placeholder={globalSettings.type === 'OUT' ? "使用地點" : "備註"} className="w-full p-2 border rounded text-xs md:text-sm bg-white" value={quickItem.note} onChange={e => setQuickItem({...quickItem, note: e.target.value})} />
