@@ -157,6 +157,16 @@ const createInventoryItem3DMesh = (item, index, totalInSlot, useGhost) => {
     }
 };
 
+// 位置是否沒有明確層格（例如「層架」「五層櫃」或空白）。
+// 這類品項不自動分配到層架格位，統一放進「未定位物品箱」。
+const isGenericPosition = (posStr) => {
+    const pos = String(posStr || '').trim();
+    if (!pos) return true;
+    const hasLevel = /(?:第\s*\d+\s*層|[Ll]\s*\d+|^\d+\s*[-_])/.test(pos);
+    const hasCol = pos.includes('左') || pos.includes('中') || pos.includes('右') || /\d+\s*[-_]\s*\d+/.test(pos);
+    return !hasLevel && !hasCol;
+};
+
 // =========================================================================
 // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
 // =========================================================================
@@ -417,17 +427,11 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
             // 建立格位映射表 slots[`${lv}_${col}`]
             const slots = {};
-            let genericItemIndex = 0;
             items.forEach(item => {
-                const posStr = item.位置 || '第1層';
-                const mapped = posToCoord[posStr] || { generic: true };
-                const coord = mapped.generic
-                    ? {
-                        level: Math.floor((genericItemIndex % totalSlots) / cfg.cols) + 1,
-                        col: (genericItemIndex % totalSlots) % cfg.cols
-                    }
-                    : mapped;
-                if (mapped.generic) genericItemIndex++;
+                const posStr = item.位置 || '';
+                // 位置未明確的品項不放上層架，改進未定位物品箱，避免誤判實際格位。
+                if (isGenericPosition(posStr)) return;
+                const coord = posToCoord[posStr] || { level: 1, col: 0 };
                 const slotKey = `${coord.level}_${coord.col}`;
                 if (!slots[slotKey]) {
                     slots[slotKey] = {
@@ -461,6 +465,34 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
         });
     }, [inventory, selectedWarehouse, getRackConfig, rackLayouts, search, categoryFilter]);
 
+    // 位置未明確的品項（統一收進未定位物品箱）
+    const unlocatedItems = useMemo(() => {
+        return currentRacks.flatMap(rack => rack.items
+            .filter(item => isGenericPosition(item.位置))
+            .map(item => {
+                const tags = parseTags(item.分類);
+                const isMatch = (search.trim() !== '' || categoryFilter !== '') &&
+                    (search.trim() === '' || fuzzyMatchItem(item, `${rack.location}-${item.位置 || ''}`, search)) &&
+                    (!categoryFilter || tags.includes(categoryFilter));
+                return { ...item, rackLocation: rack.location, isMatch };
+            }));
+    }, [currentRacks, search, categoryFilter]);
+
+    const openUnlocatedBox = () => {
+        setSelectedSlot({
+            rackId: 'unlocated-box',
+            warehouse: selectedWarehouse,
+            location: '未定位物品箱',
+            positionLabel: '位置未明確',
+            level: 0,
+            col: 0,
+            items: unlocatedItems,
+            isMatched: unlocatedItems.some(i => i.isMatch),
+            isSelected: true
+        });
+        setIsDesignerOpen(false);
+    };
+
     // 統計目前倉庫的 KPI 與搜尋命中數
     const stats = useMemo(() => {
         let totalSlots = 0;
@@ -480,14 +512,21 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             });
         });
 
+        const unlocatedMatched = unlocatedItems.filter(i => i.isMatch).length;
+        if (unlocatedMatched > 0) {
+            matchedSlots += 1;
+            matchedItems += unlocatedMatched;
+        }
+
         return {
             rackCount: currentRacks.length,
             totalSlots,
             totalQty,
             matchedSlots,
-            matchedItems
+            matchedItems,
+            unlocatedCount: unlocatedItems.length
         };
-    }, [currentRacks]);
+    }, [currentRacks, unlocatedItems]);
 
     // Three.js 場景狀態 Refs
     const threeRef = useRef({
@@ -974,11 +1013,89 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             warehouseGroup.add(rackGroup);
         });
 
+        // 未定位物品箱：位置未明確的品項集中放在大型開放箱，不自動分配到層架
+        if (unlocatedItems.length > 0) {
+            const crateW = 3.6, crateD = 2.3, crateH = 0.95;
+            const crateGroup = new THREE.Group();
+            crateGroup.position.set(0, 0, 2.9);
+
+            const crateWallMat = new THREE.MeshStandardMaterial({
+                color: 0xf59e0b, transparent: true, opacity: 0.22, roughness: 0.7, side: THREE.DoubleSide, depthWrite: false
+            });
+            const crateBase = new THREE.Mesh(
+                new THREE.BoxGeometry(crateW, 0.12, crateD),
+                new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.85 })
+            );
+            crateBase.position.y = 0.06;
+            crateBase.receiveShadow = true;
+            crateGroup.add(crateBase);
+
+            const wallGeoLong = new THREE.BoxGeometry(crateW, crateH, 0.05);
+            const wallGeoShort = new THREE.BoxGeometry(0.05, crateH, crateD);
+            [[0, crateH / 2, -crateD / 2, wallGeoLong], [0, crateH / 2, crateD / 2, wallGeoLong],
+             [-crateW / 2, crateH / 2, 0, wallGeoShort], [crateW / 2, crateH / 2, 0, wallGeoShort]
+            ].forEach(([x, y, z, geo]) => {
+                const wall = new THREE.Mesh(geo, crateWallMat);
+                wall.position.set(x, y, z);
+                crateGroup.add(wall);
+            });
+
+            const crateEdges = new THREE.LineSegments(
+                new THREE.EdgesGeometry(new THREE.BoxGeometry(crateW, crateH, crateD)),
+                new THREE.LineBasicMaterial({ color: 0xf59e0b })
+            );
+            crateEdges.position.y = crateH / 2;
+            crateGroup.add(crateEdges);
+
+            // 箱內代表性物品（最多 18 個，整齊排在箱內）
+            const crateGhost = hasSearch && !unlocatedItems.some(i => i.isMatch);
+            unlocatedItems.slice(0, 18).forEach((item, idx) => {
+                const mesh = createInventoryItem3DMesh(item, 0, 1, crateGhost);
+                mesh.scale.setScalar(0.78);
+                mesh.position.set(-1.45 + (idx % 6) * 0.58, 0.14, -0.68 + Math.floor(idx / 6) * 0.68);
+                crateGroup.add(mesh);
+            });
+
+            const crateMatched = unlocatedItems.filter(i => i.isMatch);
+            const crateSelected = selectedSlot?.rackId === 'unlocated-box';
+            const crateHit = new THREE.Mesh(
+                new THREE.BoxGeometry(crateW, crateH + 0.25, crateD),
+                crateMatched.length > 0 ? MATERIALS.matchHighlightBox
+                    : crateSelected ? MATERIALS.selectedHighlightBox
+                    : new THREE.MeshBasicMaterial({ visible: false })
+            );
+            crateHit.position.y = (crateH + 0.25) / 2;
+            crateHit.userData = {
+                rackId: 'unlocated-box',
+                warehouse: selectedWarehouse,
+                location: '未定位物品箱',
+                positionLabel: '位置未明確',
+                level: 0,
+                col: 0,
+                items: unlocatedItems,
+                isMatched: crateMatched.length > 0,
+                isSelected: crateSelected
+            };
+            crateGroup.add(crateHit);
+            interactiveMeshes.push(crateHit);
+            warehouseGroup.add(crateGroup);
+
+            const crateBadgeEl = document.createElement('div');
+            crateBadgeEl.className = 'label-3d pointer-events-auto cursor-pointer';
+            const crateInner = document.createElement('div');
+            crateInner.className = 'px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-300 shadow-lg flex items-center gap-1.5 transition';
+            crateInner.innerHTML = `<i class="fa-solid fa-box-open text-[10px]"></i><span class="text-[11px] font-black whitespace-nowrap">未定位物品箱 · ${unlocatedItems.length}項${crateMatched.length > 0 ? ` · 命中${crateMatched.length}` : ''}</span>`;
+            crateInner.onclick = () => openUnlocatedBox();
+            crateBadgeEl.appendChild(crateInner);
+            labelsOverlay.appendChild(crateBadgeEl);
+            projectedLabels.push({ worldPos: new THREE.Vector3(0, crateH + 0.55, 2.9), element: crateBadgeEl });
+        }
+
         scene.add(warehouseGroup);
         threeRef.current.warehouseGroup = warehouseGroup;
         threeRef.current.interactiveMeshes = interactiveMeshes;
         threeRef.current.projectedLabels = projectedLabels;
-    }, [currentRacks, search, categoryFilter, selectedSlot]);
+    }, [currentRacks, unlocatedItems, search, categoryFilter, selectedSlot, selectedWarehouse]);
 
     return (
         <div className="relative flex-1 w-full min-h-[480px] h-full rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex flex-col">
@@ -1064,6 +1181,16 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                             <i className="fa-solid fa-triangle-exclamation text-[10px]"></i>
                             <span>低庫存透視</span>
                         </button>
+                        {stats.unlocatedCount > 0 && (
+                            <button
+                                onClick={openUnlocatedBox}
+                                className="px-2 py-0.5 text-[11px] rounded-md border transition flex items-center gap-1 bg-amber-950/80 hover:bg-amber-900 text-amber-300 border-amber-800"
+                                title="位置未明確、尚未分配到層架格位的品項"
+                            >
+                                <i className="fa-solid fa-box-open text-[10px]"></i>
+                                <span>未定位 {stats.unlocatedCount} 項</span>
+                            </button>
+                        )}
                         {(search.trim() !== '' || categoryFilter !== '') && (
                             <span className="text-[11px] text-amber-300 font-medium truncate">
                                 {stats.matchedItems > 0
@@ -1247,7 +1374,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                     {selectedSlot.warehouse} · {selectedSlot.location}
                                 </h3>
                             </div>
-                            <p className="text-[11px] text-slate-400 mt-0.5">第 {selectedSlot.level} 層 / 第 {selectedSlot.col + 1} 分區</p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">{selectedSlot.rackId === 'unlocated-box' ? '位置未明確，尚未分配到層架格位' : `第 ${selectedSlot.level} 層 / 第 ${selectedSlot.col + 1} 分區`}</p>
                         </div>
                         <button onClick={() => setSelectedSlot(null)} className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition flex-shrink-0">
                             <i className="fa-solid fa-xmark"></i>
@@ -1284,6 +1411,11 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                             </div>
                                         )}
 
+                                        {selectedSlot.rackId === 'unlocated-box' && (
+                                            <div className="text-[11px] text-amber-300/90">
+                                                原始地點：{item.rackLocation || item.地點 || '未填'} · 位置：{item.位置 || '未填'}
+                                            </div>
+                                        )}
                                         {item.序號 && (
                                             <div className="text-[11px] font-mono-code text-slate-400 break-all bg-slate-900 p-1.5 rounded border border-slate-800">
                                                 <i className="fa-solid fa-barcode mr-1.5 text-slate-500"></i>{item.序號}
