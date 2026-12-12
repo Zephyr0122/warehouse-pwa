@@ -50,8 +50,15 @@ const App = () => {
             try {
                 const json = await getLayouts();
                 if (json.status === 'success' && json.data) {
-                    if (json.data.rackLayouts) setRackLayouts(json.data.rackLayouts);
-                    if (json.data.crateLayouts) setCrateLayouts(json.data.crateLayouts);
+                    // 合併雲端與本機，避免雲端空白欄位覆蓋本機既有布局；同名以雲端為準
+                    const mergedRack = { ...rackLayouts, ...(json.data.rackLayouts || {}) };
+                    const mergedCrate = { ...crateLayouts, ...(json.data.crateLayouts || {}) };
+                    setRackLayouts(mergedRack);
+                    setCrateLayouts(mergedCrate);
+                    if (JSON.stringify(mergedRack) !== JSON.stringify(json.data.rackLayouts || {}) ||
+                        JSON.stringify(mergedCrate) !== JSON.stringify(json.data.crateLayouts || {})) {
+                        await saveLayouts({ rackLayouts: mergedRack, crateLayouts: mergedCrate });
+                    }
                 } else if (json.status === 'success') {
                     await saveLayouts({ rackLayouts, crateLayouts });
                 }
