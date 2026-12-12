@@ -97,6 +97,25 @@
 
         const API_URL = "https://script.google.com/macros/s/AKfycbw-Bdj6jjALlnHD94-oX1BKUZdbgds2GKa7PLxW-PN70S-qykf1tyV1moFw44HhAUHdYQ/exec"; 
         const RACK_LAYOUT_STORAGE_KEY = 'inventory_3d_rack_layouts_v2';
+        const newTransactionId = () => (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `tx-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+        const postBatchUpdate = async ({ modifier, customDate, batchData }) => {
+            const formData = new URLSearchParams();
+            formData.append('action', 'batchUpdate');
+            formData.append('transactionId', newTransactionId());
+            formData.append('modifier', modifier || '');
+            formData.append('customDate', customDate || '');
+            formData.append('batchData', JSON.stringify(batchData));
+            const res = await fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: formData.toString()
+            });
+            const json = await res.json();
+            if (json.status !== 'success') throw new Error(json.message || '後端處理失敗');
+            return json;
+        };
 
         const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
@@ -1751,10 +1770,15 @@
                     const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
                     if(data.length) Swal.fire({ title: '確認匯入', text: `共 ${data.length} 筆`, showCancelButton: true }).then(r => r.isConfirmed && (async () => {
                         setLoading(true);
-                        const formatted = data.map(r => ({ name: r['品名'], qty: r['數量'], warehouse: r['倉庫'], location: r['地點'], position: r['位置'], barcode: r['序號'], note: r['備註'], minStock: r['警戒值'], category: r['分類'], type: 'IN', qtyChange: r['數量'] }));
-                        const formData = new URLSearchParams(); formData.append('action', 'batchUpdate'); formData.append('modifier', '匯入作業'); formData.append('customDate', getCurrentDateTime()); formData.append('batchData', JSON.stringify(formatted));
-                        await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formData.toString() });
-                        setLoading(false); loadData(true);
+                        const formatted = data.map(r => ({ name: r['品名'], qty: r['數量'], warehouse: r['倉庫'], location: r['地點'], position: r['位置'], barcode: r['序號'], note: r['備註'], minStock: r['警戒值'], category: r['分類'], serialMode: r['序號管理方式'], type: 'IN', qtyChange: r['數量'] }));
+                        try {
+                            await postBatchUpdate({ modifier: '匯入作業', customDate: getCurrentDateTime(), batchData: formatted });
+                            Swal.fire('成功', `已匯入 ${formatted.length} 筆`, 'success');
+                            loadData(true);
+                        } catch (e) {
+                            Swal.fire('匯入失敗', e.message || '後端處理失敗', 'error');
+                        }
+                        setLoading(false);
                     })());
                 };
                 reader.readAsBinaryString(file);
@@ -1801,7 +1825,7 @@
             const handleAddQuickItemToCart = () => {
                 if(!quickItem.name && !quickItem.barcode) return Swal.fire('提示', '請輸入名稱或條碼', 'info');
                 if (globalSettings.type === 'SET' && !quickItem.name && !quickItem.barcode) return Swal.fire('錯誤', '盤點模式必須輸入品名或序號', 'warning');
-                setBatchCart(prev => [{ ...quickItem, name: quickItem.name || '', qty: quickItem.qty || 1, warehouse: quickItem.warehouse || '', minStock: quickItem.minStock || 5, category: quickItem.category || '' }, ...prev]);
+                setBatchCart(prev => [{ ...quickItem, name: quickItem.name || '', qty: globalSettings.type === 'SET' ? (quickItem.qty ?? 0) : (quickItem.qty || 1), warehouse: quickItem.warehouse || '', minStock: quickItem.minStock ?? 5, category: quickItem.category || '' }, ...prev]);
                 setQuickItem({ barcode: '', name: '', qty: 1, warehouse: '', location: '', position: '', minStock: 5, note: '', category: '' });
             };
             
@@ -1821,15 +1845,13 @@
                 setLoading(true);
                 setSyncStatus('syncing');
                 const payload = batchCart.map(item => ({ ...item, type: globalSettings.type, qtyChange: globalSettings.type === 'IN' ? item.qty : (globalSettings.type === 'OUT' ? -item.qty : item.qty), qty: item.qty }));
-                const formData = new URLSearchParams();
-                formData.append('action', 'batchUpdate'); formData.append('modifier', globalSettings.modifier); formData.append('customDate', globalSettings.customDate); formData.append('batchData', JSON.stringify(payload));
-                try { 
-                    await fetch(API_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: formData.toString() }); 
-                    Swal.fire({ icon: 'success', title: '完成', timer: 1500, showConfirmButton: false }); 
-                    setBatchCart([]); 
-                    loadData(true); 
-                } catch (e) { 
-                    Swal.fire('錯誤', '連線失敗', 'error'); 
+                try {
+                    await postBatchUpdate({ modifier: globalSettings.modifier, customDate: globalSettings.customDate, batchData: payload });
+                    Swal.fire({ icon: 'success', title: '完成', timer: 1500, showConfirmButton: false });
+                    setBatchCart([]);
+                    loadData(true);
+                } catch (e) {
+                    Swal.fire('錯誤', e.message || '連線失敗，購物車已保留', 'error');
                     setSyncStatus('error');
                 }
                 setLoading(false);
