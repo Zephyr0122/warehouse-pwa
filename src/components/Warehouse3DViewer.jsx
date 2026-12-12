@@ -409,20 +409,25 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         col: c !== null ? c : (pIdx % cfg.cols)
                     };
                 } else {
-                    // 若無明確關鍵字，則依序自動分配至可用格位
-                    const slotIdx = pIdx % totalSlots;
-                    posToCoord[posStr] = {
-                        level: Math.floor(slotIdx / cfg.cols) + 1,
-                        col: slotIdx % cfg.cols
-                    };
+                    // 通用位置（例如「層架」「五層櫃」）沒有明確格位，
+                    // 後續依品項順序分散到所有格位，避免全部擠在左下角。
+                    posToCoord[posStr] = { generic: true };
                 }
             });
 
             // 建立格位映射表 slots[`${lv}_${col}`]
             const slots = {};
+            let genericItemIndex = 0;
             items.forEach(item => {
                 const posStr = item.位置 || '第1層';
-                const coord = posToCoord[posStr] || { level: 1, col: 0 };
+                const mapped = posToCoord[posStr] || { generic: true };
+                const coord = mapped.generic
+                    ? {
+                        level: Math.floor((genericItemIndex % totalSlots) / cfg.cols) + 1,
+                        col: (genericItemIndex % totalSlots) % cfg.cols
+                    }
+                    : mapped;
+                if (mapped.generic) genericItemIndex++;
                 const slotKey = `${coord.level}_${coord.col}`;
                 if (!slots[slotKey]) {
                     slots[slotKey] = {
@@ -921,8 +926,9 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         itemsGroup.position.set(colX, shelfY + 0.02, 0);
                         const useGhost = hasSearch && !isMatched;
 
-                        slotItems.slice(0, 3).forEach((item, idx) => {
-                            itemsGroup.add(createInventoryItem3DMesh(item, idx, slotItems.length, useGhost));
+                        const renderedItems = slotItems.slice(0, 3);
+                        renderedItems.forEach((item, idx) => {
+                            itemsGroup.add(createInventoryItem3DMesh(item, idx, renderedItems.length, useGhost));
                         });
                         rackGroup.add(itemsGroup);
                     }
