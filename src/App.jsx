@@ -250,13 +250,22 @@ const App = () => {
         try {
             const json = await getTempScans();
             if (json.status === 'success' && json.data && json.data.length > 0) {
-                const newCodes = json.data.join(',');
+                const codes = [...new Set(json.data.map(c => String(c).trim()).filter(Boolean))];
                 setQuickItem(prev => {
-                    const combined = prev.barcode ? `${prev.barcode},${newCodes}` : newCodes;
-                    return { ...prev, barcode: combined, qty: countSerials(combined) };
+                    const existing = prev.barcode ? prev.barcode.split(',').map(c => c.trim()).filter(Boolean) : [];
+                    const combined = [...new Set([...existing, ...codes])].join(',');
+                    let updateData = {};
+                    if (!prev.name) {
+                        const item = inventory.find(i => {
+                            const serials = i.序號 ? String(i.序號).split(',').map(x => x.trim()) : [];
+                            return codes.some(c => serials.includes(c));
+                        });
+                        if (item) updateData = { name: item.品名, warehouse: item.倉庫, location: item.地點, position: item.位置, minStock: item.警戒值, category: item.分類 };
+                    }
+                    return { ...prev, barcode: combined, qty: countSerials(combined), ...updateData };
                 });
-                Swal.fire('成功', `已匯入 ${json.data.length} 筆掃描資料`, 'success');
-            } else { Swal.fire('提示', '無新資料', 'info'); }
+                Swal.fire('成功', `已匯入 ${codes.length} 筆 QRbot 掃描序號，試算表暫存已清除`, 'success');
+            } else { Swal.fire('提示', 'TempScan 目前沒有待匯入的 QRbot 掃描資料', 'info'); }
         } catch (e) { Swal.fire('錯誤', '無法抓取雲端資料', 'error'); }
         setLoading(false);
     };
@@ -329,8 +338,13 @@ const App = () => {
         return (!search.trim() || fuzzyMatchItem(dummyItem, '', search)) && (!categoryFilter || itemTags.includes(categoryFilter));
     });
 
-    const lowStockGroups = groupedInventory.filter(g => g.總數量 < g.警戒值);
-    const lowStockItemsForExport = lowStockGroups.flatMap(g => g.details);
+    // 告警以每一列（倉庫/地點）為單位，避免同品名其他地點庫存把低庫存蓋掉
+    const lowStockItems = inventory.filter(i => parseInt(i.數量 || 0) < parseInt(i.警戒值 || 0));
+    const lowStockGroups = lowStockItems.map(i => ({
+        品名: i.品名, 總數量: parseInt(i.數量 || 0), 警戒值: parseInt(i.警戒值 || 0),
+        分類: i.分類 || '', details: [i]
+    }));
+    const lowStockItemsForExport = lowStockItems;
 
     const processedLogs = useMemo(() => {
         return logs.map(log => {
@@ -575,6 +589,11 @@ const App = () => {
                                     <button onClick={() => exportData(lowStockItemsForExport, '低庫存報表')} className="bg-red-600 text-white px-4 py-2 rounded-lg shadow hover:bg-red-700 font-bold" title="匯出"><i className="fa-solid fa-file-export mr-2"></i></button>
                                 </div>
                             </div>
+                            {lowStockGroups.length === 0 && (
+                                <div className="text-center py-10 bg-white rounded-xl border border-dashed border-gray-300 text-gray-500 font-bold">
+                                    目前沒有低於警戒值的品項
+                                </div>
+                            )}
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                 {lowStockGroups.map((group, idx) => {
                                     const tags = parseTags(group.分類);
@@ -589,7 +608,7 @@ const App = () => {
                                         </div>
                                         <div className="space-y-1 flex-1 overflow-y-auto max-h-40 custom-scrollbar">
                                             {group.details.map((detail, dIdx) => (
-                                                <div key={dIdx} className="text-sm text-gray-600 flex justify-between bg-red-50 p-2 rounded"><span className="font-medium">{[detail.倉庫, detail.地點].filter(Boolean).join(' / ')}</span><span className="font-bold">x{detail.數量}</span></div>
+                                                <div key={dIdx} className="text-sm text-gray-600 flex justify-between bg-red-50 p-2 rounded"><span className="font-medium">{[detail.倉庫, detail.地點, detail.位置].filter(Boolean).join(' / ')}</span><span className="font-bold">x{detail.數量}</span></div>
                                             ))}
                                         </div>
                                     </div>
@@ -633,8 +652,7 @@ const App = () => {
                                     <div className="flex gap-2">
                                         <div className="relative flex-1 flex">
                                             <textarea rows="1" placeholder="掃描或輸入序號..." className="w-full p-2 md:p-3 border rounded-l-lg text-xs md:text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none resize-none overflow-hidden h-[36px] md:h-11 leading-[20px] md:leading-5" value={quickItem.barcode} onChange={e => setQuickItem({...quickItem, barcode: e.target.value, qty: countSerials(e.target.value)})} onInput={(e) => { e.target.style.height = 'auto'; e.target.style.height = (e.target.scrollHeight) + 'px'; }}></textarea>
-                                            <button onClick={() => setScanning(true)} className="w-10 md:w-12 bg-slate-800 text-white rounded-r-lg hover:bg-slate-700 transition flex items-center justify-center border-r border-slate-700"><i className="fa-solid fa-qrcode"></i></button>
-                                            <button onClick={handleFetchCloudScans} className="w-10 md:w-12 bg-sky-600 text-white rounded-lg ml-1.5 md:ml-2 hover:bg-sky-700 transition flex items-center justify-center shadow-sm" title="匯入 App 掃描"><i className="fa-solid fa-cloud-arrow-down"></i></button>
+                                            <button onClick={handleFetchCloudScans} className="px-2.5 md:px-3 bg-sky-600 text-white rounded-r-lg hover:bg-sky-700 transition flex items-center justify-center gap-1.5 shadow-sm text-xs font-bold whitespace-nowrap" title="匯入 QRbot 掃描到 TempScan 的序號（匯入後自動刪除暫存）"><i className="fa-solid fa-cloud-arrow-down"></i><span>QRbot 匯入</span></button>
                                         </div>
                                         <input type="number" className="w-14 md:w-16 p-2 border rounded-lg text-center font-bold text-sm md:text-lg bg-white" value={quickItem.qty} onChange={e => setQuickItem({...quickItem, qty: parseInt(e.target.value)||0})} />
                                     </div>

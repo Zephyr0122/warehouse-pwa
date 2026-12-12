@@ -259,7 +259,9 @@ function consumeTempScans(tempSheet) {
       pending.push({ rowNumber: index + 2, content: content, scanId: String(row[3] || '') });
     }
   });
-  pending.forEach(function(row) { tempSheet.getRange(row.rowNumber, 3).setValue('consumed'); });
+  // 匯入完成後直接刪除暫存列，避免 TempScan 累積已處理的序號。
+  pending.slice().sort(function(a, b) { return b.rowNumber - a.rowNumber; })
+    .forEach(function(row) { tempSheet.deleteRow(row.rowNumber); });
   return {
     status: 'success',
     data: pending.map(function(row) { return row.content; }),

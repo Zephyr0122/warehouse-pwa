@@ -43,6 +43,7 @@ class Sheet {
   getRange(row, col, rows = 1, cols = 1) { return new Range(this, row, col, rows, cols); }
   getDataRange() { return new Range(this, 1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn())); }
   appendRow(row) { this.values.push([...row]); }
+  deleteRow(row) { this.values.splice(row - 1, 1); }
 }
 
 function loadBackend() {
@@ -123,7 +124,7 @@ test('duplicate serial inbound is rejected before writing', () => {
   assert.equal(sheets.Logs.values.length, 1);
 });
 
-test('external scan dedupes pending content and consume marks status', () => {
+test('external scan dedupes pending content and import deletes temp rows', () => {
   const { context, sheets } = loadBackend();
   const event = { parameter: {}, postData: { contents: 'ABC123' } };
   assert.equal(context.handleExternalScan(event, {}).text, 'OK');
@@ -131,8 +132,7 @@ test('external scan dedupes pending content and consume marks status', () => {
   assert.equal(sheets.TempScan.values.length, 2);
   const consumed = context.consumeTempScans(sheets.TempScan);
   assert.deepEqual([...consumed.data], ['ABC123']);
-  assert.equal(sheets.TempScan.values[1][2], 'consumed');
-  assert.equal(sheets.TempScan.values[1][3], 'scan-uuid');
+  assert.equal(sheets.TempScan.values.length, 1); // header only, imported row deleted
 });
 
 test('formula-like text is escaped', () => {
