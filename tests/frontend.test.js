@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { escapeHtml, fuzzyMatchItem, getCurrentDateTime, parseTags } from '../src/utils.js';
+import { getInventory, newTransactionId, postBatchUpdate } from '../src/api.js';
+
+test('parseTags splits Chinese and ASCII commas', () => {
+  assert.deepEqual(parseTags('轉播站，光傳輸, 工具'), ['轉播站', '光傳輸', '工具']);
+  assert.deepEqual(parseTags(''), []);
+});
+
+test('escapeHtml escapes dynamic label content', () => {
+  assert.equal(escapeHtml('<img src=x onerror="1">'), '&lt;img src=x onerror=&quot;1&quot;&gt;');
+});
+
+test('fuzzyMatchItem supports tokens, subsequence and low stock', () => {
+  const item = { 品名: '光纖跳線', 數量: '1', 警戒值: '2', 分類: '光傳輸', 地點: 'A29', 位置: '層架' };
+  assert.equal(fuzzyMatchItem(item, 'A29-層架', '光纖 光傳輸'), true);
+  assert.equal(fuzzyMatchItem(item, 'A29-層架', '光線'), true);
+  assert.equal(fuzzyMatchItem(item, 'A29-層架', '低庫存'), true);
+  assert.equal(fuzzyMatchItem(item, 'A29-層架', '電池'), false);
+});
+
+test('getCurrentDateTime returns local datetime-local format', () => {
+  assert.match(getCurrentDateTime(new Date('2026-12-12T12:00:00Z')), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+});
+
+test('newTransactionId uses crypto.randomUUID when available', () => {
+  assert.equal(newTransactionId({ randomUUID: () => 'uuid-1' }), 'uuid-1');
+  assert.match(newTransactionId({}), /^tx-/);
+});
+
+test('api helpers build Apps Script requests', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return { json: async () => ({ status: 'success', data: [] }) };
+  };
+  await getInventory(fetchImpl);
+  assert.match(calls[0].url, /action=getInventory$/);
+
+  await postBatchUpdate({ modifier: '王文德', customDate: '2026-12-12T20:00', batchData: [{ type: 'IN', qty: 1 }] }, fetchImpl);
+  const body = new URLSearchParams(calls[1].options.body);
+  assert.equal(body.get('action'), 'batchUpdate');
+  assert.ok(body.get('transactionId'));
+  assert.deepEqual(JSON.parse(body.get('batchData')), [{ type: 'IN', qty: 1 }]);
+});
+
+test('postBatchUpdate throws backend errors', async () => {
+  const fetchImpl = async () => ({ json: async () => ({ status: 'error', message: '庫存不足' }) });
+  await assert.rejects(
+    () => postBatchUpdate({ modifier: '', customDate: '', batchData: [] }, fetchImpl),
+    /庫存不足/,
+  );
+});
