@@ -1255,7 +1255,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
             {/* 右上角懸浮：3D 層架擺放設計器面板 */}
             {isDesignerOpen && (
-                <div className="absolute top-3 right-3 bottom-3 w-[320px] sm:w-[350px] bg-slate-900/95 backdrop-blur-md border border-amber-500/60 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
+                <div className="absolute left-3 right-3 bottom-3 max-h-[46%] sm:left-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[350px] sm:max-h-none bg-slate-900/95 backdrop-blur-md border border-amber-500/60 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
                     <div className="px-4 py-3 bg-amber-500 text-slate-950 flex items-center justify-between">
                         <div className="flex items-center gap-2 font-bold text-sm">
                             <i className="fa-solid fa-up-down-left-right"></i>
@@ -1423,7 +1423,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
             {/* 右側滑出抽屜 (Drawer)：點擊 3D 儲位格顯示詳細庫存 */}
             {selectedSlot && (
-                <div className="absolute top-3 right-3 bottom-3 w-[330px] sm:w-[390px] bg-slate-900/95 backdrop-blur-xl border border-slate-700 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
+                <div className="absolute left-3 right-3 bottom-3 max-h-[58%] sm:left-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[390px] sm:max-h-none bg-slate-900/95 backdrop-blur-xl border border-slate-700 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
                     <div className="px-4 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
                         <div className="min-w-0 pr-2">
                             <div className="flex items-center gap-2">
