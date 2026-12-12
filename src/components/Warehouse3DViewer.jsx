@@ -590,6 +590,9 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
         if (preset === 'top') {
             cameraAnim.endPos.set(0, 14.5, 0.5);
             cameraAnim.endTarget.set(0, 0, 0);
+        } else if (preset === 'designer') {
+            cameraAnim.endPos.set(10.5, 10.5, 12.5);
+            cameraAnim.endTarget.set(0, 0, 0);
         } else if (preset === 'aisle') {
             cameraAnim.endPos.set(0, 1.85, 5.4);
             cameraAnim.endTarget.set(-0.5, 1.4, -1.5);
@@ -1154,7 +1157,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                     </div>
 
                     <button
-                        onClick={() => { setIsDesignerOpen(!isDesignerOpen); setSelectedSlot(null); }}
+                        onClick={() => { const next = !isDesignerOpen; setIsDesignerOpen(next); setSelectedSlot(null); if (next && !isCameraLocked) setCameraPreset('designer'); }}
                         className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-lg transition whitespace-nowrap ${
                             isDesignerOpen
                             ? 'bg-amber-500 text-slate-950 border-amber-400'
@@ -1255,7 +1258,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
             {/* 右上角懸浮：3D 層架擺放設計器面板 */}
             {isDesignerOpen && (
-                <div className="absolute left-3 right-3 bottom-3 max-h-[46%] sm:left-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[350px] sm:max-h-none bg-slate-900/95 backdrop-blur-md border border-amber-500/60 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
+                <div className="absolute left-3 right-3 bottom-3 max-h-[40%] sm:left-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[350px] sm:max-h-none bg-slate-900/95 backdrop-blur-md border border-amber-500/60 rounded-2xl shadow-2xl z-30 flex flex-col overflow-hidden text-slate-100">
                     <div className="px-4 py-3 bg-amber-500 text-slate-950 flex items-center justify-between">
                         <div className="flex items-center gap-2 font-bold text-sm">
                             <i className="fa-solid fa-up-down-left-right"></i>
