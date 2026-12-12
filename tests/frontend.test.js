@@ -65,3 +65,16 @@ test('React hooks used in components are imported', async () => {
     }
   }
 });
+
+test('utility helpers used in components are imported', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const files = ['src/App.jsx', 'src/components/Warehouse3DViewer.jsx', 'src/components/TagEditor.jsx'];
+  const helpers = ['parseTags', 'fuzzyMatchItem', 'escapeHtml', 'getCurrentDateTime'];
+  for (const file of files) {
+    const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+    const importLine = source.split('\n').find(line => line.includes("utils.js")) || '';
+    for (const helper of helpers) {
+      if (new RegExp(`\\b${helper}\\s*\\(`).test(source)) assert.match(importLine, new RegExp(`\\b${helper}\\b`), `${file} missing ${helper} import`);
+    }
+  }
+});

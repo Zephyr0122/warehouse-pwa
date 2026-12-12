@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Swal from 'sweetalert2';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { escapeHtml, fuzzyMatchItem } from '../utils.js';
+import { escapeHtml, fuzzyMatchItem, parseTags } from '../utils.js';
 
 const SHARED_MATERIALS = new Set();
 function registerSharedMaterials() {
