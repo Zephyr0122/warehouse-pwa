@@ -140,3 +140,15 @@ test('formula-like text is escaped', () => {
   assert.equal(context.safeCell('=IMPORTXML("x")'), "'=IMPORTXML(\"x\")");
   assert.equal(context.safeCell('正常品名'), '正常品名');
 });
+
+test('layouts save and load through Meta sheet', () => {
+  const { context, sheets } = loadBackend();
+  assert.equal(context.getLayouts(sheets.Meta).data, null);
+  const saved = context.saveLayouts({
+    layouts: JSON.stringify({ rackLayouts: { '潮州基地__A14': { x: 1, z: 2, rotation: 90, levels: 4, cols: 3 } }, crateLayouts: { '潮州基地': { centerX: 7, centerZ: 8.9, scale: 0.72 } } }),
+  }, sheets.Meta);
+  assert.equal(saved.status, 'success');
+  const loaded = context.getLayouts(sheets.Meta);
+  assert.equal(loaded.data.rackLayouts['潮州基地__A14'].x, 1);
+  assert.equal(loaded.data.crateLayouts['潮州基地'].scale, 0.72);
+});

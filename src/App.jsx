@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'rea
 import Swal from 'sweetalert2';
 import Sortable from 'sortablejs';
 import { RACK_LAYOUT_STORAGE_KEY } from './config.js';
-import { getInventory, getLogs, getTempScans, postBatchUpdate } from './api.js';
+import { getInventory, getLogs, getTempScans, postBatchUpdate, getLayouts, saveLayouts } from './api.js';
 import { getCurrentDateTime, parseTags, fuzzyMatchItem } from './utils.js';
 import TagEditor from './components/TagEditor.jsx';
 
@@ -30,11 +30,48 @@ const App = () => {
         }
     });
 
+    const [crateLayouts, setCrateLayouts] = useState(() => {
+        try { return JSON.parse(localStorage.getItem('inventory_3d_unlocated_box_layout_v1') || '{}'); }
+        catch (e) { return {}; }
+    });
+    const layoutsLoadedRef = useRef(false);
+    const layoutsSaveTimerRef = useRef(null);
+
     useEffect(() => {
         try {
             localStorage.setItem(RACK_LAYOUT_STORAGE_KEY, JSON.stringify(rackLayouts));
+            localStorage.setItem('inventory_3d_unlocated_box_layout_v1', JSON.stringify(crateLayouts));
         } catch (e) {}
-    }, [rackLayouts]);
+    }, [rackLayouts, crateLayouts]);
+
+    // 布局雲端同步：啟動時雲端優先；雲端空白時把本機布局上傳；之後變更自動存雲端
+    useEffect(() => {
+        (async () => {
+            try {
+                const json = await getLayouts();
+                if (json.status === 'success' && json.data) {
+                    if (json.data.rackLayouts) setRackLayouts(json.data.rackLayouts);
+                    if (json.data.crateLayouts) setCrateLayouts(json.data.crateLayouts);
+                } else if (json.status === 'success') {
+                    await saveLayouts({ rackLayouts, crateLayouts });
+                }
+            } catch (e) {
+                // 後端尚未重新部署或離線時，維持本機布局
+            } finally {
+                layoutsLoadedRef.current = true;
+            }
+        })();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useEffect(() => {
+        if (!layoutsLoadedRef.current) return undefined;
+        clearTimeout(layoutsSaveTimerRef.current);
+        layoutsSaveTimerRef.current = setTimeout(() => {
+            saveLayouts({ rackLayouts, crateLayouts }).catch(() => {});
+        }, 900);
+        return () => clearTimeout(layoutsSaveTimerRef.current);
+    }, [rackLayouts, crateLayouts]);
 
     const [logFilter, setLogFilter] = useState({ keyword: '', date: '', type: '', category: '' });
     const [categoryFilter, setCategoryFilter] = useState('');
@@ -530,6 +567,8 @@ const App = () => {
                                     onQuickNavigateToForm={handleQuickNavigateToForm}
                                     rackLayouts={rackLayouts}
                                     setRackLayouts={setRackLayouts}
+                                    crateLayouts={crateLayouts}
+                                    setCrateLayouts={setCrateLayouts}
                                 />
                                 </Suspense>
                             )}

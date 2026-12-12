@@ -109,6 +109,10 @@ function handleRequest(e, parsedParams) {
     if (action === 'health') {
       return outputJSON({ status: 'success', schemaVersion: SCHEMA_VERSION, time: new Date().toISOString() });
     }
+    if (action === 'getLayouts') return outputJSON(getLayouts(ensureSheet(ss, SHEET_META, META_HEADERS)));
+    if (action === 'saveLayouts') {
+      return withLock(function() { return outputJSON(saveLayouts(params, ensureSheet(ss, SHEET_META, META_HEADERS))); });
+    }
     if (action === 'getTempScans') {
       return withLock(function() { return outputJSON(consumeTempScans(tempSheet)); });
     }
@@ -119,6 +123,38 @@ function handleRequest(e, parsedParams) {
   } catch (error) {
     return outputJSON({ status: 'error', message: error && error.message ? error.message : String(error) });
   }
+}
+
+function getMetaValue(metaSheet, key) {
+  const lastRow = metaSheet.getLastRow();
+  if (lastRow <= 1) return '';
+  const rows = metaSheet.getRange(2, 1, lastRow - 1, 2).getDisplayValues();
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i][0] === key) return rows[i][1] || '';
+  }
+  return '';
+}
+
+function getLayouts(metaSheet) {
+  const raw = getMetaValue(metaSheet, 'layouts');
+  if (!raw) return { status: 'success', data: null };
+  try {
+    return { status: 'success', data: JSON.parse(raw) };
+  } catch (err) {
+    return { status: 'success', data: null };
+  }
+}
+
+function saveLayouts(params, metaSheet) {
+  const raw = String(params.layouts || '');
+  if (!raw || raw.length > 50000) throw new Error('布局資料不正確');
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('布局資料不正確');
+  const rackLayouts = parsed.rackLayouts && typeof parsed.rackLayouts === 'object' && !Array.isArray(parsed.rackLayouts) ? parsed.rackLayouts : {};
+  const crateLayouts = parsed.crateLayouts && typeof parsed.crateLayouts === 'object' && !Array.isArray(parsed.crateLayouts) ? parsed.crateLayouts : {};
+  const data = { rackLayouts: rackLayouts, crateLayouts: crateLayouts, updatedAt: new Date().toISOString() };
+  upsertMeta(metaSheet, 'layouts', JSON.stringify(data));
+  return { status: 'success', data: data };
 }
 
 function withLock(fn) {

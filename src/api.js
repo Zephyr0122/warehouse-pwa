@@ -41,3 +41,21 @@ export async function postBatchUpdate({ modifier, customDate, batchData }, fetch
   if (json.status !== 'success') throw new Error(json.message || '後端處理失敗');
   return json;
 }
+
+export function getLayouts(fetchImpl) {
+  return getJson('getLayouts', fetchImpl);
+}
+
+export async function saveLayouts(layouts, fetchImpl = fetch) {
+  const formData = new URLSearchParams();
+  formData.append('action', 'saveLayouts');
+  formData.append('layouts', JSON.stringify(layouts));
+  const res = await fetchImpl(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: formData.toString(),
+  });
+  const json = await res.json();
+  if (json.status !== 'success') throw new Error(json.message || '布局同步失敗');
+  return json;
+}

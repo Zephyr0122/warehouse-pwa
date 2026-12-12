@@ -170,21 +170,14 @@ const isGenericPosition = (posStr) => {
 // =========================================================================
 // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
 // =========================================================================
-const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts }) => {
+const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts, crateLayouts = {}, setCrateLayouts = () => {} }) => {
     const mountRef = useRef(null);
     const labelsOverlayRef = useRef(null);
 
     const [selectedWarehouse, setSelectedWarehouse] = useState('');
     const [selectedSlot, setSelectedSlot] = useState(null);
     const [isDesignerOpen, setIsDesignerOpen] = useState(false);
-    // 未定位物品箱的位置與大小（依倉庫保存於本機）
-    const [crateLayouts, setCrateLayouts] = useState(() => {
-        try { return JSON.parse(localStorage.getItem('inventory_3d_unlocated_box_layout_v1') || '{}'); }
-        catch { return {}; }
-    });
-    useEffect(() => {
-        localStorage.setItem('inventory_3d_unlocated_box_layout_v1', JSON.stringify(crateLayouts));
-    }, [crateLayouts]);
+    // 未定位物品箱的位置與大小（由 App 管理，同步到雲端）
     const crateLayout = crateLayouts[selectedWarehouse] || { centerX: 7, centerZ: 8.9, scale: 0.72 };
     const updateCrateLayout = (prop, value) => {
         setCrateLayouts(prev => ({
