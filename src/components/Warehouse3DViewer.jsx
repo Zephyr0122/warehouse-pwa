@@ -226,7 +226,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     const getRackConfig = useCallback((whName, locName, indexInWh) => {
         const key = `${whName}__${locName}`;
         if (rackLayouts[key]) {
-            return rackLayouts[key];
+            return { type: 'rack', widthScale: 1, depthScale: 1, ...rackLayouts[key] };
         }
         // 預設自動擺放模板 (0m 代表緊貼牆壁內側)
         const presets = [
@@ -269,14 +269,14 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     };
 
     // 新增層架功能
-    const handleAddNewRack = async () => {
+    const handleAddNewRack = async (furnitureType = 'rack') => {
         const { value: rackName } = await Swal.fire({
-            title: '新增 3D 層架',
+            title: furnitureType === 'drawer' ? '新增 3D 抽屜櫃' : '新增 3D 層架',
             input: 'text',
             inputLabel: `在「${selectedWarehouse}」中建立新層架（對應地點名稱）`,
-            inputPlaceholder: '例如：D架、第2排層架、備品區...',
+            inputPlaceholder: furnitureType === 'drawer' ? '例如：五層櫃、工具抽屜櫃...' : '例如：D架、第2排層架、備品區...',
             showCancelButton: true,
-            confirmButtonText: '建立層架',
+            confirmButtonText: furnitureType === 'drawer' ? '建立抽屜櫃' : '建立層架',
             cancelButtonText: '取消',
             confirmButtonColor: '#f59e0b',
             inputValidator: (value) => {
@@ -295,7 +295,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             const defaultCfg = getRackConfig(selectedWarehouse, cleanName, nextIdx);
             setRackLayouts(prev => ({
                 ...prev,
-                [key]: defaultCfg
+                [key]: { ...defaultCfg, type: furnitureType, levels: furnitureType === 'drawer' ? 5 : defaultCfg.levels, widthScale: 1, depthScale: 1 }
             }));
         }
     };
@@ -605,7 +605,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
         // 計算層架在 3D 世界中的實際中心點
         const roomW = 14, roomD = 12, wallThickness = 0.12;
-        const slotW = 0.95, rackDepth = 0.72;
+        const slotW = 0.95 * (rack.widthScale || 1), rackDepth = 0.72 * (rack.depthScale || 1);
         const rackWidth = rack.cols * slotW;
         const isRotated90 = (rack.rotation % 180) !== 0;
         const spanX = isRotated90 ? rackDepth : rackWidth;
@@ -862,8 +862,9 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
         // 建構該倉庫的每座角鋼層架 (自動將外框邊緣對齊牆角原點)
         currentRacks.forEach((rack) => {
-            const slotW = 0.95;
-            const rackDepth = 0.72;
+            const slotW = 0.95 * (rack.widthScale || 1);
+            const rackDepth = 0.72 * (rack.depthScale || 1);
+            const isDrawer = rack.type === 'drawer';
             const levelHeight = 0.66;
             const baseOffset = 0.14;
             const rackWidth = rack.cols * slotW;
@@ -880,7 +881,25 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             rackGroup.position.set(worldCenterX, 0, worldCenterZ);
             rackGroup.rotation.y = THREE.MathUtils.degToRad(rack.rotation || 0);
 
-            // 四根灰色角鋼立柱
+            if (isDrawer) {
+                const cabinetMat = hasSearch ? MATERIALS.ghostMaterial : new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.6, metalness: 0.25 });
+                const sideGeo = new THREE.BoxGeometry(0.05, rackTotalHeight, rackDepth);
+                [-rackWidth / 2, rackWidth / 2].forEach(px => {
+                    const side = new THREE.Mesh(sideGeo, cabinetMat);
+                    side.position.set(px, rackTotalHeight / 2, 0);
+                    side.castShadow = true;
+                    rackGroup.add(side);
+                });
+                const topMesh = new THREE.Mesh(new THREE.BoxGeometry(rackWidth + 0.06, 0.05, rackDepth + 0.06), cabinetMat);
+                topMesh.position.set(0, rackTotalHeight + 0.025, 0);
+                topMesh.castShadow = true;
+                rackGroup.add(topMesh);
+                const backMesh = new THREE.Mesh(new THREE.BoxGeometry(rackWidth, rackTotalHeight, 0.04), cabinetMat);
+                backMesh.position.set(0, rackTotalHeight / 2, -rackDepth / 2);
+                rackGroup.add(backMesh);
+            }
+
+            // 四根灰色角鋼立柱（層架）
             const postGeo = new THREE.BoxGeometry(0.055, rackTotalHeight, 0.055);
             [
                 [-rackWidth / 2, rackTotalHeight / 2, -rackDepth / 2],
@@ -888,6 +907,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                 [-rackWidth / 2, rackTotalHeight / 2, rackDepth / 2],
                 [rackWidth / 2, rackTotalHeight / 2, rackDepth / 2]
             ].forEach(([px, py, pz]) => {
+                if (isDrawer) return;
                 const post = new THREE.Mesh(postGeo, hasSearch ? MATERIALS.ghostMaterial : MATERIALS.steelPost);
                 post.position.set(px, py, pz);
                 post.castShadow = true;
@@ -903,7 +923,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             rackBadgeEl.className = 'label-3d pointer-events-auto cursor-pointer';
             const badgeInner = document.createElement('div');
             badgeInner.className = 'px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-amber-500 hover:text-slate-950 text-white border border-slate-600 shadow-lg flex items-center gap-1.5 transition group';
-            badgeInner.innerHTML = `<i class="fa-solid fa-layer-group text-amber-400 group-hover:text-slate-950 text-[10px]"></i><span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(rack.location)}</span>`;
+            badgeInner.innerHTML = `<i class="fa-solid ${isDrawer ? 'fa-box-archive' : 'fa-layer-group'} text-amber-400 group-hover:text-slate-950 text-[10px]"></i><span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(rack.location)}</span>`;
             badgeInner.onclick = () => flyToRack(rack);
             rackBadgeEl.appendChild(badgeInner);
             labelsOverlay.appendChild(rackBadgeEl);
@@ -920,7 +940,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                 boardMesh.position.set(0, shelfY, 0);
                 boardMesh.receiveShadow = true;
                 boardMesh.castShadow = true;
-                rackGroup.add(boardMesh);
+                if (!isDrawer) rackGroup.add(boardMesh);
 
                 for (let col = 0; col < rack.cols; col++) {
                     const colX = -rackWidth / 2 + (col + 0.5) * slotW;
@@ -938,6 +958,21 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         selectedSlot.rackId === rack.id &&
                         selectedSlot.level === lv &&
                         selectedSlot.col === col;
+
+                    if (isDrawer) {
+                        const frontMat = hasSearch && !isMatched ? MATERIALS.ghostMaterial
+                            : new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.55, metalness: 0.2 });
+                        const front = new THREE.Mesh(new THREE.BoxGeometry(slotW - 0.06, levelHeight - 0.08, 0.045), frontMat);
+                        front.position.set(colX, slotCenterY, rackDepth / 2);
+                        front.castShadow = true;
+                        rackGroup.add(front);
+                        const handle = new THREE.Mesh(
+                            new THREE.BoxGeometry(Math.min(0.34, slotW * 0.45), 0.035, 0.035),
+                            hasSearch && !isMatched ? MATERIALS.ghostMaterial : MATERIALS.steelPost
+                        );
+                        handle.position.set(colX, slotCenterY + levelHeight * 0.22, rackDepth / 2 + 0.045);
+                        rackGroup.add(handle);
+                    }
 
                     // 可點擊感應盒
                     const slotBoxGeo = new THREE.BoxGeometry(slotW - 0.04, levelHeight - 0.06, rackDepth - 0.04);
@@ -973,7 +1008,8 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                     // 渲染儲位內的 3D 紙箱 / 線軸 / 設備盒
                     if (slotItems.length > 0) {
                         const itemsGroup = new THREE.Group();
-                        itemsGroup.position.set(colX, shelfY + 0.02, 0);
+                        itemsGroup.position.set(colX, shelfY + 0.02, isDrawer ? rackDepth / 2 + 0.16 : 0);
+                        if (isDrawer) itemsGroup.scale.setScalar(0.72);
                         const useGhost = hasSearch && !isMatched;
 
                         const renderedItems = slotItems.slice(0, 3);
@@ -1267,13 +1303,20 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                             <div className="text-xs text-slate-300 truncate">
                                 倉庫：<strong className="text-amber-400">{selectedWarehouse}</strong>
                             </div>
-                            <button
-                                onClick={handleAddNewRack}
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition flex-shrink-0"
-                            >
-                                <i className="fa-solid fa-plus"></i>
-                                <span>新增層架</span>
-                            </button>
+                            <div className="flex gap-1.5 flex-shrink-0">
+                                <button
+                                    onClick={() => handleAddNewRack('rack')}
+                                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow transition"
+                                >
+                                    <i className="fa-solid fa-plus"></i><span>層架</span>
+                                </button>
+                                <button
+                                    onClick={() => handleAddNewRack('drawer')}
+                                    className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow transition"
+                                >
+                                    <i className="fa-solid fa-box-archive"></i><span>抽屜櫃</span>
+                                </button>
+                            </div>
                         </div>
 
                         <p className="text-[11px] text-slate-400 bg-slate-950/60 px-2.5 py-2 rounded-xl border border-slate-800/80">
@@ -1390,6 +1433,28 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
                                 <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                                     <div>
+                                        <label className="block text-[10px] text-slate-500 mb-0.5">家具類型</label>
+                                        <select value={rack.type || 'rack'} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'type', e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
+                                            <option value="rack">層架</option>
+                                            <option value="drawer">抽屜櫃</option>
+                                        </select>
+                                    </div>
+                                    <div className="bg-slate-900 p-1.5 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-0.5"><span>寬度</span><span className="font-mono-code text-amber-400">{Math.round((rack.widthScale || 1) * 100)}%</span></div>
+                                        <input type="range" min="0.6" max="1.6" step="0.05" value={rack.widthScale || 1}
+                                            onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'widthScale', parseFloat(e.target.value))}
+                                            className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                    <div className="bg-slate-900 p-1.5 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-0.5"><span>深度</span><span className="font-mono-code text-amber-400">{Math.round((rack.depthScale || 1) * 100)}%</span></div>
+                                        <input type="range" min="0.6" max="1.6" step="0.05" value={rack.depthScale || 1}
+                                            onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'depthScale', parseFloat(e.target.value))}
+                                            className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                                    <div>
                                         <label className="block text-[10px] text-slate-500 mb-0.5">擺放方向</label>
                                         <select value={rack.rotation} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'rotation', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
                                             <option value={0}>橫向 (0°)</option>
@@ -1399,9 +1464,9 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] text-slate-500 mb-0.5">層架層數</label>
+                                        <label className="block text-[10px] text-slate-500 mb-0.5">{rack.type === 'drawer' ? '抽屜層數' : '層架層數'}</label>
                                         <select value={rack.levels} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'levels', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
-                                            {[3, 4, 5, 6].map(n => <option key={n} value={n}>{n} 層架</option>)}
+                                            {[2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n} 層</option>)}
                                         </select>
                                     </div>
                                     <div>
