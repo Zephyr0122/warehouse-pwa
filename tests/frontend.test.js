@@ -52,3 +52,16 @@ test('postBatchUpdate throws backend errors', async () => {
     /庫存不足/,
   );
 });
+
+test('React hooks used in components are imported', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const files = ['src/App.jsx', 'src/components/Warehouse3DViewer.jsx', 'src/components/Scanner.jsx', 'src/components/TagEditor.jsx'];
+  const hooks = ['useState', 'useEffect', 'useMemo', 'useRef', 'useCallback'];
+  for (const file of files) {
+    const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+    const importLine = source.split('\n').find(line => line.includes("from 'react'")) || '';
+    for (const hook of hooks) {
+      if (new RegExp(`\\b${hook}\\s*\\(`).test(source)) assert.match(importLine, new RegExp(`\\b${hook}\\b`), `${file} missing ${hook} import`);
+    }
+  }
+});
