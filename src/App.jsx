@@ -496,7 +496,7 @@ const App = () => {
                                 </div>
 
                                 <button onClick={handleRefreshInventory} className="bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-xl hover:bg-slate-700 transition text-xs" title="重整並清空搜尋"><i className="fa-solid fa-rotate-right"></i></button>
-                                <button onClick={() => fileInputRef.current.click()} className="hidden sm:block bg-purple-600 text-white px-3 py-1.5 rounded-xl shadow hover:bg-purple-700 text-xs" title="匯入"><i className="fa-solid fa-file-import"></i></button>
+                                <button onClick={() => fileInputRef.current.click()} className="bg-purple-600 text-white px-3 py-1.5 rounded-xl shadow hover:bg-purple-700 text-xs font-bold flex items-center gap-1.5" title="匯入 Excel / CSV"><i className="fa-solid fa-file-import"></i><span>匯入</span></button>
                                 <button onClick={() => exportData(inventory, '庫存')} className="bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow hover:bg-emerald-700 text-xs" title="匯出"><i className="fa-solid fa-file-export"></i></button>
                             </div>
 
