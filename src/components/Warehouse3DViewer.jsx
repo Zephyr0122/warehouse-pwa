@@ -177,6 +177,21 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     const [selectedWarehouse, setSelectedWarehouse] = useState('');
     const [selectedSlot, setSelectedSlot] = useState(null);
     const [isDesignerOpen, setIsDesignerOpen] = useState(false);
+    // 未定位物品箱的位置與大小（依倉庫保存於本機）
+    const [crateLayouts, setCrateLayouts] = useState(() => {
+        try { return JSON.parse(localStorage.getItem('inventory_3d_unlocated_box_layout_v1') || '{}'); }
+        catch { return {}; }
+    });
+    useEffect(() => {
+        localStorage.setItem('inventory_3d_unlocated_box_layout_v1', JSON.stringify(crateLayouts));
+    }, [crateLayouts]);
+    const crateLayout = crateLayouts[selectedWarehouse] || { centerX: 7, centerZ: 8.9, scale: 0.72 };
+    const updateCrateLayout = (prop, value) => {
+        setCrateLayouts(prev => ({
+            ...prev,
+            [selectedWarehouse]: { ...crateLayout, [prop]: value }
+        }));
+    };
     const [isCameraLocked, setIsCameraLocked] = useState(false);
 
     // 取得所有倉庫清單 (整合庫存資料與自訂層架配置中的倉庫)
@@ -1015,9 +1030,12 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
 
         // 未定位物品箱：位置未明確的品項集中放在大型開放箱，不自動分配到層架
         if (unlocatedItems.length > 0) {
-            const crateW = 3.6, crateD = 2.3, crateH = 0.95;
+            const crateScale = Math.min(1.2, Math.max(0.45, crateLayout.scale || 0.72));
+            const crateW = 3.6 * crateScale, crateD = 2.3 * crateScale, crateH = 0.95 * crateScale;
+            const crateWorldX = Math.min(6.2, Math.max(-6.2, (crateLayout.centerX ?? 7) - roomW / 2));
+            const crateWorldZ = Math.min(5.2, Math.max(-5.2, (crateLayout.centerZ ?? 8.9) - roomD / 2));
             const crateGroup = new THREE.Group();
-            crateGroup.position.set(0, 0, 2.9);
+            crateGroup.position.set(crateWorldX, 0, crateWorldZ);
 
             const crateWallMat = new THREE.MeshStandardMaterial({
                 color: 0xf59e0b, transparent: true, opacity: 0.22, roughness: 0.7, side: THREE.DoubleSide, depthWrite: false
@@ -1051,8 +1069,8 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             const crateGhost = hasSearch && !unlocatedItems.some(i => i.isMatch);
             unlocatedItems.slice(0, 18).forEach((item, idx) => {
                 const mesh = createInventoryItem3DMesh(item, 0, 1, crateGhost);
-                mesh.scale.setScalar(0.78);
-                mesh.position.set(-1.45 + (idx % 6) * 0.58, 0.14, -0.68 + Math.floor(idx / 6) * 0.68);
+                mesh.scale.setScalar(0.78 * crateScale);
+                mesh.position.set((-1.45 + (idx % 6) * 0.58) * crateScale, 0.14 * crateScale, (-0.68 + Math.floor(idx / 6) * 0.68) * crateScale);
                 crateGroup.add(mesh);
             });
 
@@ -1088,14 +1106,14 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             crateInner.onclick = () => openUnlocatedBox();
             crateBadgeEl.appendChild(crateInner);
             labelsOverlay.appendChild(crateBadgeEl);
-            projectedLabels.push({ worldPos: new THREE.Vector3(0, crateH + 0.55, 2.9), element: crateBadgeEl });
+            projectedLabels.push({ worldPos: new THREE.Vector3(crateWorldX, crateH + 0.55, crateWorldZ), element: crateBadgeEl });
         }
 
         scene.add(warehouseGroup);
         threeRef.current.warehouseGroup = warehouseGroup;
         threeRef.current.interactiveMeshes = interactiveMeshes;
         threeRef.current.projectedLabels = projectedLabels;
-    }, [currentRacks, unlocatedItems, search, categoryFilter, selectedSlot, selectedWarehouse]);
+    }, [currentRacks, unlocatedItems, crateLayout, search, categoryFilter, selectedSlot, selectedWarehouse]);
 
     return (
         <div className="relative flex-1 w-full min-h-[480px] h-full rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex flex-col">
@@ -1265,6 +1283,48 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         <p className="text-[11px] text-slate-400 bg-slate-950/60 px-2.5 py-2 rounded-xl border border-slate-800/80">
                             已將 <strong className="text-amber-400">左後牆角標記為 (0m, 0m)</strong>。數值設為 <strong className="text-slate-200">0m</strong> 即代表緊貼牆壁，也可使用下方快捷鍵一鍵靠牆！
                         </p>
+
+                        {stats.unlocatedCount > 0 && (
+                            <div className="bg-amber-950/60 border border-amber-700/70 rounded-xl p-3 space-y-2.5">
+                                <div className="flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.5 font-mono-code text-xs font-black bg-amber-500 text-slate-950 rounded">箱子</span>
+                                    <span className="text-xs font-bold text-white">未定位物品箱（{stats.unlocatedCount} 項）</span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1">
+                                            <span>距左牆 (X)</span>
+                                            <span className="font-mono-code text-amber-400">{crateLayout.centerX.toFixed(1)}m</span>
+                                        </div>
+                                        <input type="range" min="1.5" max="12.5" step="0.1" value={crateLayout.centerX}
+                                            onChange={e => updateCrateLayout('centerX', parseFloat(e.target.value))}
+                                            className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1">
+                                            <span>距後牆 (Z)</span>
+                                            <span className="font-mono-code text-amber-400">{crateLayout.centerZ.toFixed(1)}m</span>
+                                        </div>
+                                        <input type="range" min="1.2" max="10.8" step="0.1" value={crateLayout.centerZ}
+                                            onChange={e => updateCrateLayout('centerZ', parseFloat(e.target.value))}
+                                            className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                </div>
+                                <div className="bg-slate-900 p-2 rounded-lg border border-slate-800 text-[11px]">
+                                    <div className="flex justify-between text-slate-400 mb-1">
+                                        <span>箱子大小</span>
+                                        <span className="font-mono-code text-amber-400">{Math.round(crateLayout.scale * 100)}%</span>
+                                    </div>
+                                    <input type="range" min="0.45" max="1.2" step="0.01" value={crateLayout.scale}
+                                        onChange={e => updateCrateLayout('scale', parseFloat(e.target.value))}
+                                        className="w-full accent-amber-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                </div>
+                                <button
+                                    onClick={() => setCrateLayouts(prev => { const next = { ...prev }; delete next[selectedWarehouse]; return next; })}
+                                    className="text-[11px] text-amber-400 hover:underline"
+                                >重設箱子位置與大小</button>
+                            </div>
+                        )}
 
                         {currentRacks.map((rack) => (
                             <div key={rack.id} className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
