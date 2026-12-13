@@ -67,7 +67,9 @@ function loadBackend() {
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, openById: () => spreadsheet },
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => null }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    Session: { getScriptTimeZone: () => 'Asia/Taipei' },
     Utilities: {
+      formatDate: () => '2026/12/13 20:00:00',
       getUuid: () => 'scan-uuid',
       DigestAlgorithm: { SHA_256: 'SHA_256' },
       Charset: { UTF_8: 'UTF_8' },
@@ -151,4 +153,16 @@ test('layouts save and load through Meta sheet', () => {
   const loaded = context.getLayouts(sheets.Meta);
   assert.equal(loaded.data.rackLayouts['潮州基地__A14'].x, 1);
   assert.equal(loaded.data.crateLayouts['潮州基地'].scale, 0.72);
+});
+
+test('updatePositions moves item to explicit slot', () => {
+  const { context, sheets } = loadBackend();
+  const res = context.updatePositions({ items: JSON.stringify([
+    { name: '測試品', warehouse: '潮州基地', location: 'A14', position: '層架', serial: 'S1,S2', newLocation: 'A14', newPosition: '第2層-左' },
+    { name: '不存在', warehouse: '潮州基地', location: 'A14', position: '層架', serial: '', newLocation: 'A14', newPosition: '第1層-中' },
+  ]) }, sheets.Inventory);
+  assert.equal(res.updated, 1);
+  assert.deepEqual([...res.missing], ['不存在']);
+  const row = sheets.Inventory.values.find(r => r[0] === '測試品');
+  assert.equal(row[4], '第2層-左');
 });

@@ -113,6 +113,9 @@ function handleRequest(e, parsedParams) {
     if (action === 'saveLayouts') {
       return withLock(function() { return outputJSON(saveLayouts(params, ensureSheet(ss, SHEET_META, META_HEADERS))); });
     }
+    if (action === 'updatePositions') {
+      return withLock(function() { return outputJSON(updatePositions(params, invSheet)); });
+    }
     if (action === 'getTempScans') {
       return withLock(function() { return outputJSON(consumeTempScans(tempSheet)); });
     }
@@ -155,6 +158,43 @@ function saveLayouts(params, metaSheet) {
   const data = { rackLayouts: rackLayouts, crateLayouts: crateLayouts, updatedAt: new Date().toISOString() };
   upsertMeta(metaSheet, 'layouts', JSON.stringify(data));
   return { status: 'success', data: data };
+}
+
+function updatePositions(params, invSheet) {
+  let items;
+  try { items = typeof params.items === 'string' ? JSON.parse(params.items) : params.items; }
+  catch (error) { throw new Error('位置更新資料格式錯誤'); }
+  if (!Array.isArray(items)) throw new Error('位置更新資料格式錯誤');
+  if (!items.length || items.length > 200) throw new Error('位置更新筆數不正確');
+  const values = invSheet.getDataRange().getDisplayValues();
+  const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd HH:mm:ss');
+  let updated = 0;
+  const missing = [];
+  items.forEach(function(item) {
+    const name = cleanText(item.name, '品名');
+    const warehouse = cleanText(item.warehouse, '倉庫');
+    const location = cleanText(item.location, '地點');
+    const position = cleanText(item.position, '位置');
+    const serial = cleanText(item.serial, '序號');
+    const newLocation = cleanText(item.newLocation, '新地點');
+    const newPosition = cleanText(item.newPosition, '新位置');
+    if (!name || !newLocation || !newPosition) throw new Error('位置更新欄位不完整');
+    let found = -1;
+    for (let r = 1; r < values.length; r++) {
+      const row = values[r];
+      if (String(row[0]) === name && String(row[2] || '') === warehouse &&
+          String(row[3] || '') === location && String(row[4] || '') === position &&
+          String(row[5] || '') === serial) { found = r; break; }
+    }
+    if (found < 0) { missing.push(name); return; }
+    invSheet.getRange(found + 1, 4).setValue(safeCell(newLocation));
+    invSheet.getRange(found + 1, 5).setValue(safeCell(newPosition));
+    invSheet.getRange(found + 1, 9).setValue(now);
+    values[found][3] = newLocation;
+    values[found][4] = newPosition;
+    updated++;
+  });
+  return { status: 'success', updated: updated, missing: missing };
 }
 
 function withLock(fn) {

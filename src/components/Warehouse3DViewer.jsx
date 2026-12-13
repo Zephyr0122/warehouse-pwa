@@ -3,6 +3,7 @@ import Swal from 'sweetalert2';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { escapeHtml, fuzzyMatchItem, parseTags } from '../utils.js';
+import { updatePositions } from '../api.js';
 
 const SHARED_MATERIALS = new Set();
 function registerSharedMaterials() {
@@ -170,13 +171,18 @@ const isGenericPosition = (posStr) => {
 // =========================================================================
 // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
 // =========================================================================
-const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts, crateLayouts = {}, setCrateLayouts = () => {} }) => {
+const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts, crateLayouts = {}, setCrateLayouts = () => {}, onInventoryChanged = () => {} }) => {
     const mountRef = useRef(null);
     const labelsOverlayRef = useRef(null);
 
     const [selectedWarehouse, setSelectedWarehouse] = useState('');
     const [selectedSlot, setSelectedSlot] = useState(null);
     const [isDesignerOpen, setIsDesignerOpen] = useState(false);
+    const [isAssignOpen, setIsAssignOpen] = useState(false);
+    const [assignSelected, setAssignSelected] = useState(() => new Set());
+    const [assignTarget, setAssignTarget] = useState({ location: '', level: 1, col: 0 });
+    const [assignFilter, setAssignFilter] = useState('');
+    const [assignSaving, setAssignSaving] = useState(false);
     // 未定位物品箱的位置與大小（由 App 管理，同步到雲端）
     const crateLayout = crateLayouts[selectedWarehouse] || { centerX: 7, centerZ: 8.9, scale: 0.72 };
     const updateCrateLayout = (prop, value) => {
@@ -499,6 +505,38 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             isSelected: true
         });
         setIsDesignerOpen(false);
+    };
+
+    // === 位置明確化：把未定位品項批次分配到實際格位 ===
+    const assignKeyOf = (item) => [item.品名, item.倉庫 || selectedWarehouse, item.地點 || item.rackLocation || '', item.位置 || '', item.序號 || ''].join('|');
+    const assignTargetRack = currentRacks.find(r => r.location === assignTarget.location) || currentRacks[0];
+    const assignPositionLabel = () => {
+        const cols = assignTargetRack?.cols || 3;
+        const colLabel = cols === 3 ? ['左', '中', '右'][assignTarget.col] : String(assignTarget.col + 1);
+        return `第${assignTarget.level}層-${colLabel}`;
+    };
+    const runAssign = async (items) => {
+        if (!items.length || !assignTargetRack) return;
+        setAssignSaving(true);
+        try {
+            const payload = items.map(item => ({
+                name: item.品名,
+                warehouse: item.倉庫 || selectedWarehouse,
+                location: item.地點 || item.rackLocation || '',
+                position: item.位置 || '',
+                serial: item.序號 || '',
+                newLocation: assignTargetRack.location,
+                newPosition: assignPositionLabel()
+            }));
+            const json = await updatePositions(payload);
+            setAssignSelected(new Set());
+            await onInventoryChanged();
+            Swal.fire({ icon: 'success', title: `已分配 ${json.updated} 項`, text: `${assignTargetRack.location} · ${assignPositionLabel()}${json.missing?.length ? `（${json.missing.length} 項找不到，已略過）` : ''}`, timer: 1800, showConfirmButton: false });
+        } catch (e) {
+            Swal.fire({ icon: 'error', title: '分配失敗', text: e.message || '請確認 Apps Script 已重新部署' });
+        } finally {
+            setAssignSaving(false);
+        }
     };
 
     // 統計目前倉庫的 KPI 與搜尋命中數
@@ -1196,6 +1234,13 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         <i className="fa-solid fa-up-down-left-right text-amber-400" style={isDesignerOpen ? { color: '#0f172a' } : {}}></i>
                         <span>擺放設計</span>
                     </button>
+                    <button
+                        onClick={() => { setIsAssignOpen(!isAssignOpen); setIsDesignerOpen(false); setSelectedSlot(null); }}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-lg transition whitespace-nowrap ${isAssignOpen ? 'bg-sky-500 text-white border-sky-400' : 'bg-slate-900/90 hover:bg-slate-800 text-slate-200 border-slate-700'}`}
+                    >
+                        <i className="fa-solid fa-location-dot text-sky-400" style={isAssignOpen ? { color: '#fff' } : {}}></i>
+                        <span>位置分配{unlocatedItems.length ? ` (${unlocatedItems.length})` : ''}</span>
+                    </button>
                 </div>
 
                 {/* 快篩按鈕列 */}
@@ -1284,6 +1329,63 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                     <span>{isCameraLocked ? '🔒 畫面已固定（仍可點擊儲位查看明細）' : '🖱️ 左鍵旋轉 ・ 滾輪縮放 ・ 右鍵平移 ・ 點擊儲位格檢視庫存'}</span>
                 </div>
             </div>
+
+
+            {/* 位置明確化面板 */}
+            {isAssignOpen && (
+                <div className="absolute inset-x-0 bottom-0 z-30 sm:inset-x-auto sm:right-3 sm:top-3 sm:bottom-3 sm:w-[400px] max-h-[72%] sm:max-h-none bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                    <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-800">
+                        <span className="text-sm font-bold text-white"><i className="fa-solid fa-location-dot text-sky-400 mr-1.5"></i>位置分配 · 未定位 {unlocatedItems.length} 項</span>
+                        <button onClick={() => setIsAssignOpen(false)} className="text-slate-400 hover:text-white px-2"><i className="fa-solid fa-xmark"></i></button>
+                    </div>
+                    <div className="px-3 py-2 border-b border-slate-800 space-y-2">
+                        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                            <div>
+                                <label className="block text-slate-500 mb-0.5">目標地點</label>
+                                <select value={assignTargetRack?.location || ''} onChange={e => setAssignTarget(t => ({ ...t, location: e.target.value, level: 1, col: 0 }))} className="w-full bg-slate-800 border border-slate-700 rounded px-1.5 py-1.5 text-slate-100">
+                                    {currentRacks.map(r => <option key={r.location} value={r.location}>{r.location}{r.type === 'drawer' ? '（抽屜櫃）' : ''}</option>)}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-slate-500 mb-0.5">層</label>
+                                <select value={assignTarget.level} onChange={e => setAssignTarget(t => ({ ...t, level: parseInt(e.target.value) }))} className="w-full bg-slate-800 border border-slate-700 rounded px-1.5 py-1.5 text-slate-100">
+                                    {Array.from({ length: assignTargetRack?.levels || 4 }, (_, i) => i + 1).map(n => <option key={n} value={n}>第{n}層</option>)}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-slate-500 mb-0.5">分區</label>
+                                <select value={assignTarget.col} onChange={e => setAssignTarget(t => ({ ...t, col: parseInt(e.target.value) }))} className="w-full bg-slate-800 border border-slate-700 rounded px-1.5 py-1.5 text-slate-100">
+                                    {Array.from({ length: assignTargetRack?.cols || 3 }, (_, i) => i).map(i => <option key={i} value={i}>{(assignTargetRack?.cols || 3) === 3 ? ['左', '中', '右'][i] : `第${i + 1}區`}</option>)}
+                                </select>
+                            </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                            <input value={assignFilter} onChange={e => setAssignFilter(e.target.value)} placeholder="篩選品名…" className="flex-1 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500" />
+                            <button disabled={assignSaving || assignSelected.size === 0} onClick={() => runAssign(unlocatedItems.filter(i => assignSelected.has(assignKeyOf(i))))}
+                                className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white rounded-lg text-xs font-bold whitespace-nowrap">
+                                分配已選 {assignSelected.size} 項
+                            </button>
+                        </div>
+                        <p className="text-[10px] text-slate-500">勾選多項後一次分配到 {assignTargetRack?.location} · {assignPositionLabel()}；也可按每列右邊按鈕單筆分配。</p>
+                    </div>
+                    <div className="overflow-y-auto flex-1 divide-y divide-slate-800">
+                        {unlocatedItems.filter(i => !assignFilter.trim() || i.品名.includes(assignFilter.trim())).map(item => {
+                            const key = assignKeyOf(item);
+                            return (
+                                <div key={key} className="flex items-center gap-2 px-3 py-2">
+                                    <input type="checkbox" checked={assignSelected.has(key)} onChange={e => setAssignSelected(prev => { const next = new Set(prev); e.target.checked ? next.add(key) : next.delete(key); return next; })} className="accent-sky-500 w-4 h-4 shrink-0" />
+                                    <div className="flex-1 min-w-0">
+                                        <div className="text-xs font-bold text-slate-100 truncate">{item.品名} <span className="text-slate-500 font-normal">x{item.數量}</span></div>
+                                        <div className="text-[10px] text-slate-500 truncate">{item.地點 || item.rackLocation} / {item.位置 || '（空白）'}{item.序號 ? ` · ${item.序號}` : ''}</div>
+                                    </div>
+                                    <button disabled={assignSaving} onClick={() => runAssign([item])} className="px-2 py-1 bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white rounded text-[11px] font-bold shrink-0">分配</button>
+                                </div>
+                            );
+                        })}
+                        {unlocatedItems.length === 0 && <div className="px-3 py-8 text-center text-sm text-emerald-400 font-bold">全部品項都已定位 🎉</div>}
+                    </div>
+                </div>
+            )}
 
             {/* 右上角懸浮：3D 層架擺放設計器面板 */}
             {isDesignerOpen && (

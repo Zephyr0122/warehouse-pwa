@@ -59,3 +59,17 @@ export async function saveLayouts(layouts, fetchImpl = fetch) {
   if (json.status !== 'success') throw new Error(json.message || '布局同步失敗');
   return json;
 }
+
+export async function updatePositions(items, fetchImpl = fetch) {
+  const formData = new URLSearchParams();
+  formData.append('action', 'updatePositions');
+  formData.append('items', JSON.stringify(items));
+  const res = await fetchImpl(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: formData.toString(),
+  });
+  const json = await res.json();
+  if (json.status !== 'success') throw new Error(json.message || '位置更新失敗');
+  return json;
+}

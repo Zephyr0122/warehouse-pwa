@@ -574,6 +574,7 @@ const App = () => {
                                     onQuickNavigateToForm={handleQuickNavigateToForm}
                                     rackLayouts={rackLayouts}
                                     setRackLayouts={setRackLayouts}
+                                    onInventoryChanged={loadData}
                                     crateLayouts={crateLayouts}
                                     setCrateLayouts={setCrateLayouts}
                                 />
