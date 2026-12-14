@@ -43,3 +43,13 @@
 - `SCAN_TOKEN`：設定後外部掃描必須帶 `token` 參數
 
 正式版啟用 token 前，前端與掃描裝置必須同步修改，否則會被拒絕。
+
+## 自動部署（測試版）
+
+已完成一次 clasp 授權並開啟 Apps Script API 後，執行：
+
+```bash
+npm run deploy:backend -- "版本說明"
+```
+
+會推送 `appscript/Code.gs` 到測試版綁定專案，沿用原部署網址發布新版本，並檢查 health。正式版不要使用此腳本。
