@@ -49,14 +49,14 @@ class Sheet {
 function loadBackend() {
   const sheets = {
     Inventory: new Sheet('Inventory', [
-      ['品名','數量','倉庫','地點','位置','序號','備註','警戒值','最後更新時間','分類','序號管理方式'],
+      ['品名','數量','倉庫','地點','位置','序號','備註','警戒值','最後更新時間','分類'],
       ['測試品', '2', '潮州基地', 'A14', '層架', 'S1,S2', '', '1', '2026/01/01', '工具', '建序號'],
       ['耗材', '5', '潮州基地', 'A14', '五層櫃', '', '', '1', '2026/01/01', '耗材', '不建序號'],
     ]),
     Logs: new Sheet('Logs', [['時間','類型','品名','變動數量','結餘','異動者','備註','使用地點','序號','倉庫','地點','位置','分類','交易ID']]),
     TempScan: new Sheet('TempScan', [['接收時間','掃描內容','狀態','掃描ID']]),
     Transactions: new Sheet('Transactions', [['交易ID','建立時間','狀態','異動者','項目數','結果','備註']]),
-    Meta: new Sheet('Meta', [['key','value'], ['schemaVersion','1.1']]),
+    Meta: new Sheet('Meta', [['key','value'], ['schemaVersion','1.2']]),
   };
   const spreadsheet = {
     getSheetByName: name => sheets[name] || null,
@@ -87,7 +87,7 @@ function loadBackend() {
   return { context, sheets };
 }
 
-test('batch is sequential, writes schema 1.1 logs, and is idempotent', () => {
+test('batch is sequential, writes schema 1.2 logs, and is idempotent', () => {
   const { context, sheets } = loadBackend();
   const params = {
     transactionId: 'tx-1',

@@ -263,7 +263,7 @@ const App = () => {
             const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
             if(data.length) Swal.fire({ title: '確認匯入', text: `共 ${data.length} 筆`, showCancelButton: true }).then(r => r.isConfirmed && (async () => {
                 setLoading(true);
-                const formatted = data.map(r => ({ name: r['品名'], qty: r['數量'], warehouse: r['倉庫'], location: r['地點'], position: r['位置'], barcode: r['序號'], note: r['備註'], minStock: r['警戒值'], category: r['分類'], serialMode: r['序號管理方式'], type: 'IN', qtyChange: r['數量'] }));
+                const formatted = data.map(r => ({ name: r['品名'], qty: r['數量'], warehouse: r['倉庫'], location: r['地點'], position: r['位置'], barcode: r['序號'], note: r['備註'], minStock: r['警戒值'], category: r['分類'], type: 'IN', qtyChange: r['數量'] }));
                 try {
                     await postBatchUpdate({ modifier: '匯入作業', customDate: getCurrentDateTime(), batchData: formatted });
                     Swal.fire('成功', `已匯入 ${formatted.length} 筆`, 'success');

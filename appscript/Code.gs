@@ -1,13 +1,13 @@
 /**
  * Warehouse inventory API (test environment)
- * Spreadsheet schema: 1.1
+ * Spreadsheet schema: 1.2
  *
  * Sheets:
- * - Inventory: 品名,數量,倉庫,地點,位置,序號,備註,警戒值,最後更新時間,分類,序號管理方式
+ * - Inventory: 品名,數量,倉庫,地點,位置,序號,備註,警戒值,最後更新時間,分類
  * - Logs: 時間,類型,品名,變動數量,結餘,異動者,備註,使用地點,序號,倉庫,地點,位置,分類,交易ID
  * - TempScan: 接收時間,掃描內容,狀態,掃描ID
  * - Transactions: 交易ID,建立時間,狀態,異動者,項目數,結果,備註
- * - Meta: key,value (schemaVersion=1.1)
+ * - Meta: key,value (schemaVersion=1.2)
  *
  * Optional Script Properties:
  * - SPREADSHEET_ID: use a spreadsheet other than the bound spreadsheet
@@ -15,14 +15,14 @@
  * - SCAN_TOKEN: when set, external scan posts must include token=<value>
  */
 
-const SCHEMA_VERSION = '1.1';
+const SCHEMA_VERSION = '1.2';
 const SHEET_INVENTORY = 'Inventory';
 const SHEET_LOGS = 'Logs';
 const SHEET_TEMP = 'TempScan';
 const SHEET_TRANSACTIONS = 'Transactions';
 const SHEET_META = 'Meta';
 
-const INVENTORY_HEADERS = ['品名', '數量', '倉庫', '地點', '位置', '序號', '備註', '警戒值', '最後更新時間', '分類', '序號管理方式'];
+const INVENTORY_HEADERS = ['品名', '數量', '倉庫', '地點', '位置', '序號', '備註', '警戒值', '最後更新時間', '分類'];
 const LOG_HEADERS = ['時間', '類型', '品名', '變動數量', '結餘', '異動者', '備註', '使用地點', '序號', '倉庫', '地點', '位置', '分類', '交易ID'];
 const TEMP_HEADERS = ['接收時間', '掃描內容', '狀態', '掃描ID'];
 const TRANSACTION_HEADERS = ['交易ID', '建立時間', '狀態', '異動者', '項目數', '結果', '備註'];
@@ -417,8 +417,7 @@ function buildInventoryState(values) {
       serials: parseSerialCell(raw[5]),
       note: String(raw[6] || ''),
       minStock: Number(raw[7] || 0),
-      category: String(raw[9] || ''),
-      serialMode: String(raw[10] || '')
+      category: String(raw[9] || '')
     };
     rowsByNumber[row.rowNumber] = row;
     identityIndex[identityKey(row.name, row.warehouse, row.location, row.position)] = row;
@@ -453,8 +452,7 @@ function normalizeTransactionItem(item, index) {
     position: cleanText(item.position || '', '位置'),
     note: cleanText(item.note || '', '備註'),
     category: cleanText(item.category || '', '分類'),
-    minStock: minStock,
-    serialMode: cleanText(item.serialMode || '', '序號管理方式')
+    minStock: minStock
   };
 
   if (['IN', 'OUT', 'SET'].indexOf(type) < 0) throw new Error('第 ' + (index + 1) + ' 筆：無效異動類型');
@@ -467,9 +465,6 @@ function normalizeTransactionItem(item, index) {
   }
   if (serials.length > 0 && qty !== serials.length && !(type === 'SET' && qty === 0 && serials.length === 0)) {
     throw new Error('第 ' + (index + 1) + ' 筆：序號數量 ' + serials.length + ' 與數量 ' + qty + ' 不一致');
-  }
-  if (tx.serialMode && ['建序號', '不建序號'].indexOf(tx.serialMode) < 0) {
-    throw new Error('第 ' + (index + 1) + ' 筆：序號管理方式無效');
   }
   return tx;
 }
@@ -505,8 +500,7 @@ function planTransactionItem(tx, state) {
       serials: [],
       note: '',
       minStock: tx.minStock == null ? 1 : tx.minStock,
-      category: '',
-      serialMode: tx.serialMode || (tx.serials.length ? '建序號' : '不建序號')
+      category: ''
     };
     state.newRows.push(row);
     state.identityIndex[identityKey(row.name, row.warehouse, row.location, row.position)] = row;
@@ -548,8 +542,6 @@ function planTransactionItem(tx, state) {
   }
 
   if (tx.minStock !== null) row.minStock = tx.minStock;
-  if (tx.serialMode) row.serialMode = tx.serialMode;
-  else if (row.serials.length) row.serialMode = '建序號';
   row.dirty = true;
 
   return {
@@ -577,14 +569,13 @@ function applyInventoryState(invSheet, state, timestamp) {
     invSheet.getRange(row.rowNumber, 8).setValue(row.minStock);
     invSheet.getRange(row.rowNumber, 9).setValue(timestamp);
     invSheet.getRange(row.rowNumber, 10).setValue(safeCell(row.category));
-    invSheet.getRange(row.rowNumber, 11).setValue(safeCell(row.serialMode));
   });
 
   state.newRows.forEach(function(row) {
     invSheet.appendRow([
       safeCell(row.name), row.qty, safeCell(row.warehouse), safeCell(row.location),
       safeCell(row.position), row.serials.join(','), safeCell(row.note), row.minStock,
-      timestamp, safeCell(row.category), safeCell(row.serialMode)
+      timestamp, safeCell(row.category)
     ]);
     invSheet.getRange(invSheet.getLastRow(), 6).setNumberFormat('@');
   });
