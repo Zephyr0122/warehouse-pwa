@@ -43,3 +43,15 @@ export function fuzzyMatchItem(item, slotCode, rawQuery) {
 }
 
 export const fuzzyMatch = fuzzyMatchItem;
+
+// 倉庫清單：以試算表庫存的倉庫為準；只有層架布局、沒有庫存的倉庫，
+// 必須至少有一座未刪除的層架才顯示，避免舊布局殘留出刪不掉的空倉庫分頁。
+export function getWarehouseList(inventory = [], rackLayouts = {}) {
+  const invWhs = inventory.map((i) => i.倉庫 || '預設倉庫');
+  const layoutWhs = Object.keys(rackLayouts)
+    .filter((key) => !rackLayouts[key]?.deleted)
+    .map((key) => key.split('__')[0])
+    .filter(Boolean);
+  const list = [...new Set([...invWhs, ...layoutWhs])];
+  return list.length > 0 ? list : ['預設倉庫'];
+}

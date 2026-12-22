@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Swal from 'sweetalert2';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { escapeHtml, fuzzyMatchItem, parseTags } from '../utils.js';
+import { escapeHtml, fuzzyMatchItem, getWarehouseList, parseTags } from '../utils.js';
 import { updatePositions } from '../api.js';
 
 const SHARED_MATERIALS = new Set();
@@ -193,13 +193,36 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     };
     const [isCameraLocked, setIsCameraLocked] = useState(false);
 
-    // 取得所有倉庫清單 (整合庫存資料與自訂層架配置中的倉庫)
-    const warehouses = useMemo(() => {
-        const invWhs = inventory.map(i => i.倉庫 || '預設倉庫');
-        const customWhs = Object.keys(rackLayouts).map(k => k.split('__')[0]).filter(Boolean);
-        const list = [...new Set([...invWhs, ...customWhs])];
-        return list.length > 0 ? list : ['預設倉庫'];
-    }, [inventory, rackLayouts]);
+    // 取得所有倉庫清單：庫存倉庫為準，布局倉庫需有未刪除層架才顯示，
+    // 避免試算表已改名/移除的舊倉庫被舊布局殘留成分頁。
+    const warehouses = useMemo(() => getWarehouseList(inventory, rackLayouts), [inventory, rackLayouts]);
+
+    // 目前倉庫是否只有布局、沒有任何庫存（可整座刪除）
+    const selectedHasInventory = inventory.some(i => (i.倉庫 || '預設倉庫') === selectedWarehouse);
+    const handleDeleteWarehouse = async () => {
+        const res = await Swal.fire({
+            title: `確定刪除「${escapeHtml(selectedWarehouse)}」？`,
+            text: '此倉庫在試算表裡沒有任何庫存，刪除只會移除它的 3D 層架布局，不會動到試算表資料。',
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#e11d48',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '確定刪除倉庫',
+            cancelButtonText: '取消'
+        });
+        if (!res.isConfirmed) return;
+        setRackLayouts(prev => {
+            const next = { ...prev };
+            Object.keys(next).forEach(key => {
+                if (key.split('__')[0] === selectedWarehouse) {
+                    next[key] = { ...(next[key] || {}), deleted: true };
+                }
+            });
+            return next;
+        });
+        setCrateLayouts(prev => { const next = { ...prev }; delete next[selectedWarehouse]; return next; });
+        setSelectedSlot(null);
+    };
 
     // 確保預設選中第一個倉庫 (或搜尋命中的倉庫)
     useEffect(() => {
@@ -1241,6 +1264,16 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         <i className="fa-solid fa-location-dot text-sky-400" style={isAssignOpen ? { color: '#fff' } : {}}></i>
                         <span>位置分配{unlocatedItems.length ? ` (${unlocatedItems.length})` : ''}</span>
                     </button>
+                    {!selectedHasInventory && warehouses.length > 1 && (
+                        <button
+                            onClick={handleDeleteWarehouse}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-lg transition whitespace-nowrap bg-rose-950/90 hover:bg-rose-900 text-rose-200 border-rose-800"
+                            title="此倉庫沒有庫存，只剩舊布局"
+                        >
+                            <i className="fa-solid fa-trash-can text-rose-400"></i>
+                            <span>刪除此倉庫</span>
+                        </button>
+                    )}
                 </div>
 
                 {/* 快篩按鈕列 */}

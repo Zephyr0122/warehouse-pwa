@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeHtml, fuzzyMatchItem, getCurrentDateTime, parseTags } from '../src/utils.js';
+import { escapeHtml, fuzzyMatchItem, getCurrentDateTime, getWarehouseList, parseTags } from '../src/utils.js';
 import { getInventory, newTransactionId, postBatchUpdate } from '../src/api.js';
 
 test('parseTags splits Chinese and ASCII commas', () => {
@@ -77,4 +77,15 @@ test('utility helpers used in components are imported', async () => {
       if (new RegExp(`\\b${helper}\\s*\\(`).test(source)) assert.match(importLine, new RegExp(`\\b${helper}\\b`), `${file} missing ${helper} import`);
     }
   }
+});
+
+test('getWarehouseList hides layout-only warehouses whose racks are all deleted', () => {
+  const inventory = [{ 倉庫: '左營倉庫' }, { 倉庫: '大寮倉庫' }];
+  const rackLayouts = {
+    '左營倉__A14': { deleted: true },
+    '大寮倉__1': { deleted: false },
+    '潮州基地__A14': { deleted: true },
+  };
+  assert.deepEqual(getWarehouseList(inventory, rackLayouts), ['左營倉庫', '大寮倉庫', '大寮倉']);
+  assert.deepEqual(getWarehouseList([], {}), ['預設倉庫']);
 });
