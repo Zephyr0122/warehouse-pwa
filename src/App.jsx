@@ -34,6 +34,11 @@ const App = () => {
         try { return JSON.parse(localStorage.getItem('inventory_3d_unlocated_box_layout_v1') || '{}'); }
         catch (e) { return {}; }
     });
+    // 隔間牆布局：{ 倉庫: [{ id, name, x, z, length, height, rotation }] }
+    const [wallLayouts, setWallLayouts] = useState(() => {
+        try { return JSON.parse(localStorage.getItem('inventory_3d_partition_walls_v1') || '{}'); }
+        catch (e) { return {}; }
+    });
     const layoutsLoadedRef = useRef(false);
     const layoutsSaveTimerRef = useRef(null);
 
@@ -41,8 +46,9 @@ const App = () => {
         try {
             localStorage.setItem(RACK_LAYOUT_STORAGE_KEY, JSON.stringify(rackLayouts));
             localStorage.setItem('inventory_3d_unlocated_box_layout_v1', JSON.stringify(crateLayouts));
+            localStorage.setItem('inventory_3d_partition_walls_v1', JSON.stringify(wallLayouts));
         } catch (e) {}
-    }, [rackLayouts, crateLayouts]);
+    }, [rackLayouts, crateLayouts, wallLayouts]);
 
     // 布局雲端同步：啟動時雲端優先；雲端空白時把本機布局上傳；之後變更自動存雲端
     useEffect(() => {
@@ -53,14 +59,17 @@ const App = () => {
                     // 合併雲端與本機，避免雲端空白欄位覆蓋本機既有布局；同名以雲端為準
                     const mergedRack = { ...rackLayouts, ...(json.data.rackLayouts || {}) };
                     const mergedCrate = { ...crateLayouts, ...(json.data.crateLayouts || {}) };
+                    const mergedWall = { ...wallLayouts, ...(json.data.wallLayouts || {}) };
                     setRackLayouts(mergedRack);
                     setCrateLayouts(mergedCrate);
+                    setWallLayouts(mergedWall);
                     if (JSON.stringify(mergedRack) !== JSON.stringify(json.data.rackLayouts || {}) ||
-                        JSON.stringify(mergedCrate) !== JSON.stringify(json.data.crateLayouts || {})) {
-                        await saveLayouts({ rackLayouts: mergedRack, crateLayouts: mergedCrate });
+                        JSON.stringify(mergedCrate) !== JSON.stringify(json.data.crateLayouts || {}) ||
+                        JSON.stringify(mergedWall) !== JSON.stringify(json.data.wallLayouts || {})) {
+                        await saveLayouts({ rackLayouts: mergedRack, crateLayouts: mergedCrate, wallLayouts: mergedWall });
                     }
                 } else if (json.status === 'success') {
-                    await saveLayouts({ rackLayouts, crateLayouts });
+                    await saveLayouts({ rackLayouts, crateLayouts, wallLayouts });
                 }
             } catch (e) {
                 // 後端尚未重新部署或離線時，維持本機布局
@@ -75,10 +84,10 @@ const App = () => {
         if (!layoutsLoadedRef.current) return undefined;
         clearTimeout(layoutsSaveTimerRef.current);
         layoutsSaveTimerRef.current = setTimeout(() => {
-            saveLayouts({ rackLayouts, crateLayouts }).catch(() => {});
+            saveLayouts({ rackLayouts, crateLayouts, wallLayouts }).catch(() => {});
         }, 900);
         return () => clearTimeout(layoutsSaveTimerRef.current);
-    }, [rackLayouts, crateLayouts]);
+    }, [rackLayouts, crateLayouts, wallLayouts]);
 
     const [logFilter, setLogFilter] = useState({ keyword: '', date: '', type: '', category: '' });
     const [categoryFilter, setCategoryFilter] = useState('');
@@ -577,6 +586,8 @@ const App = () => {
                                     onInventoryChanged={loadData}
                                     crateLayouts={crateLayouts}
                                     setCrateLayouts={setCrateLayouts}
+                                    wallLayouts={wallLayouts}
+                                    setWallLayouts={setWallLayouts}
                                 />
                                 </Suspense>
                             )}

@@ -147,12 +147,13 @@ test('layouts save and load through Meta sheet', () => {
   const { context, sheets } = loadBackend();
   assert.equal(context.getLayouts(sheets.Meta).data, null);
   const saved = context.saveLayouts({
-    layouts: JSON.stringify({ rackLayouts: { '潮州基地__A14': { x: 1, z: 2, rotation: 90, levels: 4, cols: 3 } }, crateLayouts: { '潮州基地': { centerX: 7, centerZ: 8.9, scale: 0.72 } } }),
+    layouts: JSON.stringify({ rackLayouts: { '潮州基地__A14': { x: 1, z: 2, rotation: 90, levels: 4, cols: 3 } }, crateLayouts: { '潮州基地': { centerX: 7, centerZ: 8.9, scale: 0.72 } }, wallLayouts: { '潮州基地': [{ id: 'wall-1', name: '隔間牆 1', x: 4, z: 3, length: 4, height: 2.4, rotation: 0 }] } }),
   }, sheets.Meta);
   assert.equal(saved.status, 'success');
   const loaded = context.getLayouts(sheets.Meta);
   assert.equal(loaded.data.rackLayouts['潮州基地__A14'].x, 1);
   assert.equal(loaded.data.crateLayouts['潮州基地'].scale, 0.72);
+  assert.equal(loaded.data.wallLayouts['潮州基地'][0].length, 4);
 });
 
 test('updatePositions moves item to explicit slot', () => {

@@ -155,7 +155,8 @@ function saveLayouts(params, metaSheet) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('布局資料不正確');
   const rackLayouts = parsed.rackLayouts && typeof parsed.rackLayouts === 'object' && !Array.isArray(parsed.rackLayouts) ? parsed.rackLayouts : {};
   const crateLayouts = parsed.crateLayouts && typeof parsed.crateLayouts === 'object' && !Array.isArray(parsed.crateLayouts) ? parsed.crateLayouts : {};
-  const data = { rackLayouts: rackLayouts, crateLayouts: crateLayouts, updatedAt: new Date().toISOString() };
+  const wallLayouts = parsed.wallLayouts && typeof parsed.wallLayouts === 'object' && !Array.isArray(parsed.wallLayouts) ? parsed.wallLayouts : {};
+  const data = { rackLayouts: rackLayouts, crateLayouts: crateLayouts, wallLayouts: wallLayouts, updatedAt: new Date().toISOString() };
   upsertMeta(metaSheet, 'layouts', JSON.stringify(data));
   return { status: 'success', data: data };
 }

@@ -171,7 +171,7 @@ const isGenericPosition = (posStr) => {
 // =========================================================================
 // 3D 倉庫層架視覺化主元件 (整合 Google Sheets 真實庫存資料)
 // =========================================================================
-const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts, crateLayouts = {}, setCrateLayouts = () => {}, onInventoryChanged = () => {} }) => {
+const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQuickNavigateToForm, rackLayouts, setRackLayouts, crateLayouts = {}, setCrateLayouts = () => {}, wallLayouts = {}, setWallLayouts = () => {}, onInventoryChanged = () => {} }) => {
     const mountRef = useRef(null);
     const labelsOverlayRef = useRef(null);
 
@@ -190,6 +190,28 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             ...prev,
             [selectedWarehouse]: { ...crateLayout, [prop]: value }
         }));
+    };
+    // 隔間牆（依倉庫分開保存，同步到雲端布局）
+    const partitionWalls = wallLayouts[selectedWarehouse] || [];
+    const setPartitionWalls = (updater) => {
+        setWallLayouts(prev => {
+            const current = prev[selectedWarehouse] || [];
+            const next = typeof updater === 'function' ? updater(current) : updater;
+            return { ...prev, [selectedWarehouse]: next };
+        });
+    };
+    const handleAddWall = () => {
+        setPartitionWalls(prev => [...prev, {
+            id: `wall-${Date.now()}`,
+            name: `隔間牆 ${prev.length + 1}`,
+            x: 4, z: 3, length: 4, height: 2.4, rotation: 0
+        }]);
+    };
+    const updateWall = (id, prop, value) => {
+        setPartitionWalls(prev => prev.map(w => w.id === id ? { ...w, [prop]: value } : w));
+    };
+    const handleDeleteWall = (id) => {
+        setPartitionWalls(prev => prev.filter(w => w.id !== id));
     };
     const [isCameraLocked, setIsCameraLocked] = useState(false);
 
@@ -915,6 +937,46 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
         originMarker.position.set(cornerX, 0.08, cornerZ);
         warehouseGroup.add(originMarker);
 
+        // 隔間牆：切割空間用，位置以左後牆角 (0,0) 為起點
+        partitionWalls.forEach((wall) => {
+            const length = Math.max(0.3, wall.length || 4);
+            const height = Math.max(0.3, wall.height || 2.4);
+            const isVertical = (wall.rotation || 0) === 90;
+            const startX = cornerX + Math.max(0, wall.x || 0);
+            const startZ = cornerZ + Math.max(0, wall.z || 0);
+            const centerX = startX + (isVertical ? 0 : length / 2);
+            const centerZ = startZ + (isVertical ? length / 2 : 0);
+            const wallGroup = new THREE.Group();
+            wallGroup.position.set(centerX, 0, centerZ);
+            wallGroup.rotation.y = THREE.MathUtils.degToRad(wall.rotation || 0);
+
+            const panel = new THREE.Mesh(
+                new THREE.BoxGeometry(length, height, 0.08),
+                new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55, roughness: 0.85, side: THREE.DoubleSide })
+            );
+            panel.position.y = height / 2;
+            panel.castShadow = true;
+            panel.receiveShadow = true;
+            wallGroup.add(panel);
+
+            const topEdge = new THREE.Mesh(
+                new THREE.BoxGeometry(length + 0.04, 0.06, 0.14),
+                new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6, metalness: 0.3 })
+            );
+            topEdge.position.y = height + 0.03;
+            wallGroup.add(topEdge);
+            warehouseGroup.add(wallGroup);
+
+            const wallBadgeEl = document.createElement('div');
+            wallBadgeEl.className = 'label-3d pointer-events-none';
+            const wallInner = document.createElement('div');
+            wallInner.className = 'px-2 py-0.5 rounded-lg bg-slate-800/90 text-slate-200 border border-slate-600 shadow flex items-center gap-1.5';
+            wallInner.innerHTML = `<i class="fa-solid fa-border-all text-slate-400 text-[10px]"></i><span class="text-[11px] font-bold whitespace-nowrap">${escapeHtml(wall.name || '隔間牆')}</span>`;
+            wallBadgeEl.appendChild(wallInner);
+            labelsOverlay.appendChild(wallBadgeEl);
+            projectedLabels.push({ worldPos: new THREE.Vector3(centerX, height + 0.35, centerZ), element: wallBadgeEl });
+        });
+
         // 建構該倉庫的每座角鋼層架 (自動將外框邊緣對齊牆角原點)
         currentRacks.forEach((rack) => {
             const slotW = 0.95 * (rack.widthScale || 1);
@@ -1200,7 +1262,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
         threeRef.current.warehouseGroup = warehouseGroup;
         threeRef.current.interactiveMeshes = interactiveMeshes;
         threeRef.current.projectedLabels = projectedLabels;
-    }, [currentRacks, unlocatedItems, crateLayout, search, categoryFilter, selectedSlot, selectedWarehouse]);
+    }, [currentRacks, unlocatedItems, crateLayout, partitionWalls, search, categoryFilter, selectedSlot, selectedWarehouse]);
 
     return (
         <div className="relative flex-1 w-full min-h-[480px] h-full rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex flex-col">
@@ -1445,6 +1507,12 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                 >
                                     <i className="fa-solid fa-box-archive"></i><span>抽屜櫃</span>
                                 </button>
+                                <button
+                                    onClick={handleAddWall}
+                                    className="px-2.5 py-1.5 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow transition"
+                                >
+                                    <i className="fa-solid fa-border-all"></i><span>隔間牆</span>
+                                </button>
                             </div>
                         </div>
 
@@ -1493,6 +1561,58 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                 >重設箱子位置與大小</button>
                             </div>
                         )}
+
+                        {partitionWalls.map((wall) => (
+                            <div key={wall.id} className="bg-slate-950/90 border border-violet-800/70 rounded-xl p-3 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                        <span className="px-1.5 py-0.5 font-mono-code text-xs font-black bg-violet-500 text-white rounded flex-shrink-0">隔間</span>
+                                        <input
+                                            value={wall.name || ''}
+                                            onChange={e => updateWall(wall.id, 'name', e.target.value)}
+                                            className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-bold text-white min-w-0 flex-1"
+                                            placeholder="隔間牆名稱"
+                                        />
+                                    </div>
+                                    <button onClick={() => handleDeleteWall(wall.id)} className="text-slate-400 hover:text-rose-400 text-xs transition flex-shrink-0" title="刪除此隔間牆">
+                                        <i className="fa-solid fa-trash-can"></i>
+                                    </button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1"><span>距左牆 (X)</span><span className="font-mono-code text-violet-300">{(wall.x || 0).toFixed(1)}m</span></div>
+                                        <input type="range" min="0" max="13.5" step="0.1" value={wall.x || 0}
+                                            onChange={e => updateWall(wall.id, 'x', parseFloat(e.target.value))}
+                                            className="w-full accent-violet-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1"><span>距後牆 (Z)</span><span className="font-mono-code text-violet-300">{(wall.z || 0).toFixed(1)}m</span></div>
+                                        <input type="range" min="0" max="11.5" step="0.1" value={wall.z || 0}
+                                            onChange={e => updateWall(wall.id, 'z', parseFloat(e.target.value))}
+                                            className="w-full accent-violet-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1"><span>長度</span><span className="font-mono-code text-violet-300">{(wall.length || 4).toFixed(1)}m</span></div>
+                                        <input type="range" min="0.5" max="14" step="0.1" value={wall.length || 4}
+                                            onChange={e => updateWall(wall.id, 'length', parseFloat(e.target.value))}
+                                            className="w-full accent-violet-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                    <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                                        <div className="flex justify-between text-slate-400 mb-1"><span>高度</span><span className="font-mono-code text-violet-300">{(wall.height || 2.4).toFixed(1)}m</span></div>
+                                        <input type="range" min="0.5" max="3.4" step="0.1" value={wall.height || 2.4}
+                                            onChange={e => updateWall(wall.id, 'height', parseFloat(e.target.value))}
+                                            className="w-full accent-violet-500 h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                                    </div>
+                                </div>
+                                <div className="text-[11px]">
+                                    <label className="block text-[10px] text-slate-500 mb-0.5">方向</label>
+                                    <select value={wall.rotation || 0} onChange={e => updateWall(wall.id, 'rotation', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
+                                        <option value={0}>橫向（沿左右延伸）</option>
+                                        <option value={90}>縱向（沿前後延伸）</option>
+                                    </select>
+                                </div>
+                            </div>
+                        ))}
 
                         {currentRacks.map((rack) => (
                             <div key={rack.id} className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
@@ -1601,7 +1721,7 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                                     <div>
                                         <label className="block text-[10px] text-slate-500 mb-0.5">水平分區</label>
                                         <select value={rack.cols} onChange={e => updateRackConfig(selectedWarehouse, rack.location, rack.indexInWh, 'cols', parseInt(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-slate-200">
-                                            {[2, 3, 4].map(n => <option key={n} value={n}>{n} 分區</option>)}
+                                            {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n} 分區</option>)}
                                         </select>
                                     </div>
                                 </div>
