@@ -1122,11 +1122,11 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
                         slotHitMesh.add(line);
                     }
 
-                    // 渲染儲位內的 3D 紙箱 / 線軸 / 設備盒
-                    if (slotItems.length > 0) {
+                    // 渲染儲位內的 3D 紙箱 / 線軸 / 設備盒。
+                    // 抽屜櫃的物品收在抽屜裡，不顯示物品模型（點抽屜仍可看明細）。
+                    if (!isDrawer && slotItems.length > 0) {
                         const itemsGroup = new THREE.Group();
-                        itemsGroup.position.set(colX, shelfY + 0.02, isDrawer ? rackDepth / 2 + 0.16 : 0);
-                        if (isDrawer) itemsGroup.scale.setScalar(0.72);
+                        itemsGroup.position.set(colX, shelfY + 0.02, 0);
                         const useGhost = hasSearch && !isMatched;
 
                         const renderedItems = slotItems.slice(0, 3);
