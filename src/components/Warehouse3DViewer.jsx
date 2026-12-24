@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Swal from 'sweetalert2';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { escapeHtml, fuzzyMatchItem, getWarehouseList, parseTags } from '../utils.js';
+import { buildAliasMap, escapeHtml, fuzzyMatchItem, getWarehouseList, parseTags } from '../utils.js';
 import { updatePositions } from '../api.js';
 
 const SHARED_MATERIALS = new Set();
@@ -399,19 +399,16 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     const currentRacks = useMemo(() => {
         const whItems = inventory.filter(i => (i.倉庫 || '預設倉庫') === selectedWarehouse);
         const locMap = {};
-        const aliasToTarget = {};
+        // 別名映射：改名前的舊地點自動歸入新層架；但別名若與現存層架同名
+        // （例如 1 號與 3 號互換名字），以同名層架為準，不攔截。
+        const aliasToTarget = buildAliasMap(rackLayouts, selectedWarehouse);
 
-        // 1. 先載入使用者自訂且未刪除的層架，並建立別名映射表 (支援重新命名後的庫存自動歸屬)
+        // 1. 先載入使用者自訂且未刪除的層架
         Object.keys(rackLayouts).forEach(key => {
             const [wh, loc] = key.split('__');
             const cfg = rackLayouts[key];
             if (wh === selectedWarehouse && loc && !cfg?.deleted) {
                 if (!locMap[loc]) locMap[loc] = [];
-                if (Array.isArray(cfg.aliases)) {
-                    cfg.aliases.forEach(alias => {
-                        aliasToTarget[alias] = loc;
-                    });
-                }
             }
         });
 

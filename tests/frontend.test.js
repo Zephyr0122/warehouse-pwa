@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeHtml, fuzzyMatchItem, getCurrentDateTime, getWarehouseList, parseTags } from '../src/utils.js';
+import { buildAliasMap, escapeHtml, fuzzyMatchItem, getCurrentDateTime, getWarehouseList, parseTags } from '../src/utils.js';
 import { getInventory, newTransactionId, postBatchUpdate } from '../src/api.js';
 
 test('parseTags splits Chinese and ASCII commas', () => {
@@ -88,4 +88,13 @@ test('getWarehouseList hides layout-only warehouses whose racks are all deleted'
   };
   assert.deepEqual(getWarehouseList(inventory, rackLayouts), ['左營倉庫', '大寮倉庫', '大寮倉']);
   assert.deepEqual(getWarehouseList([], {}), ['預設倉庫']);
+});
+
+test('buildAliasMap does not let swapped rack names intercept each other', () => {
+  const rackLayouts = {
+    '左營倉庫__1': { deleted: false, aliases: ['3'] },
+    '左營倉庫__3': { deleted: false, aliases: ['一般層架區', '1', '13'] },
+    '左營倉庫__13': { deleted: true, aliases: ['1'] },
+  };
+  assert.deepEqual(buildAliasMap(rackLayouts, '左營倉庫'), { '一般層架區': '3', '13': '3' });
 });

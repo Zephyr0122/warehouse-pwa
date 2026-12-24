@@ -55,3 +55,24 @@ export function getWarehouseList(inventory = [], rackLayouts = {}) {
   const list = [...new Set([...invWhs, ...layoutWhs])];
   return list.length > 0 ? list : ['預設倉庫'];
 }
+
+// 層架別名映射：改名前的舊地點名稱自動歸入新層架。
+// 但若別名本身就是另一座現存層架的名稱（例如把 1 號與 3 號互換名字），
+// 試算表的地點要以同名層架為準，別名不得攔截，否則物品會跑到對調的那座。
+export function buildAliasMap(rackLayouts = {}, warehouse) {
+  const activeLocs = new Set();
+  Object.keys(rackLayouts).forEach((key) => {
+    const [wh, loc] = key.split('__');
+    if (wh === warehouse && loc && !rackLayouts[key]?.deleted) activeLocs.add(loc);
+  });
+  const aliasToTarget = {};
+  Object.keys(rackLayouts).forEach((key) => {
+    const [wh, loc] = key.split('__');
+    const cfg = rackLayouts[key];
+    if (wh !== warehouse || !loc || cfg?.deleted || !Array.isArray(cfg.aliases)) return;
+    cfg.aliases.forEach((alias) => {
+      if (alias && alias !== loc && !activeLocs.has(alias)) aliasToTarget[alias] = loc;
+    });
+  });
+  return aliasToTarget;
+}
