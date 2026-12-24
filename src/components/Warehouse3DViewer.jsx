@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Swal from 'sweetalert2';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildAliasMap, escapeHtml, fuzzyMatchItem, getWarehouseList, parseTags } from '../utils.js';
+import { escapeHtml, fuzzyMatchItem, getWarehouseList, parseTags } from '../utils.js';
 import { updatePositions } from '../api.js';
 
 const SHARED_MATERIALS = new Set();
@@ -354,16 +354,13 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             const oldKey = `${selectedWarehouse}__${escapeHtml(rack.location)}`;
             const newKey = `${selectedWarehouse}__${trimmed}`;
             const currentCfg = getRackConfig(selectedWarehouse, rack.location, rack.indexInWh);
-            const prevAliases = currentCfg.aliases || [];
 
             setRackLayouts(prev => {
                 const next = { ...prev };
-                // 繼承原有層架座標與層數配置，並記錄舊名稱別名讓原本資料庫的物品自動歸入新層架
-                next[newKey] = {
-                    ...currentCfg,
-                    deleted: false,
-                    aliases: [...new Set([...prevAliases, rack.location])]
-                };
+                // 只繼承原有層架座標與層數配置。地點完全以試算表為準，
+                // 不記錄別名：試算表地點沒改的物品會留在舊名稱層架。
+                const { aliases: _legacyAliases, ...cfgWithoutAliases } = currentCfg;
+                next[newKey] = { ...cfgWithoutAliases, deleted: false };
                 // 隱藏舊層架名稱
                 next[oldKey] = { ...(next[oldKey] || {}), deleted: true };
                 return next;
@@ -399,9 +396,6 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
     const currentRacks = useMemo(() => {
         const whItems = inventory.filter(i => (i.倉庫 || '預設倉庫') === selectedWarehouse);
         const locMap = {};
-        // 別名映射：改名前的舊地點自動歸入新層架；但別名若與現存層架同名
-        // （例如 1 號與 3 號互換名字），以同名層架為準，不攔截。
-        const aliasToTarget = buildAliasMap(rackLayouts, selectedWarehouse);
 
         // 1. 先載入使用者自訂且未刪除的層架
         Object.keys(rackLayouts).forEach(key => {
@@ -412,13 +406,14 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
             }
         });
 
-        // 2. 載入真實庫存資料中的地點 (若該地點已被重新命名，則自動歸入新名稱層架)
+        // 2. 載入真實庫存資料中的地點，地點完全以試算表為準；
+        //    地點空白的品項不進任何層架，集中在未定位物品箱。
         whItems.forEach(item => {
-            const rawLoc = item.地點 || '一般層架區';
-            const targetLoc = aliasToTarget[rawLoc] || rawLoc;
-            if (rackLayouts[`${selectedWarehouse}__${targetLoc}`]?.deleted) return;
-            if (!locMap[targetLoc]) locMap[targetLoc] = [];
-            locMap[targetLoc].push(item);
+            const loc = (item.地點 || '').trim();
+            if (!loc) return;
+            if (rackLayouts[`${selectedWarehouse}__${loc}`]?.deleted) return;
+            if (!locMap[loc]) locMap[loc] = [];
+            locMap[loc].push(item);
         });
 
         const locNames = Object.keys(locMap);
@@ -499,18 +494,20 @@ const Warehouse3DViewer = ({ inventory, search, setSearch, categoryFilter, onQui
         });
     }, [inventory, selectedWarehouse, getRackConfig, rackLayouts, search, categoryFilter]);
 
-    // 位置未明確的品項（統一收進未定位物品箱）
+    // 地點空白或位置未明確的品項（統一收進未定位物品箱）。
+    // 直接從庫存取，不經層架，避免地點空白的品項被漏掉。
     const unlocatedItems = useMemo(() => {
-        return currentRacks.flatMap(rack => rack.items
-            .filter(item => isGenericPosition(item.位置))
+        return inventory
+            .filter(item => (item.倉庫 || '預設倉庫') === selectedWarehouse)
+            .filter(item => !(item.地點 || '').trim() || isGenericPosition(item.位置))
             .map(item => {
                 const tags = parseTags(item.分類);
                 const isMatch = (search.trim() !== '' || categoryFilter !== '') &&
-                    (search.trim() === '' || fuzzyMatchItem(item, `${rack.location}-${item.位置 || ''}`, search)) &&
+                    (search.trim() === '' || fuzzyMatchItem(item, `${item.地點 || ''}-${item.位置 || ''}`, search)) &&
                     (!categoryFilter || tags.includes(categoryFilter));
-                return { ...item, rackLocation: rack.location, isMatch };
-            }));
-    }, [currentRacks, search, categoryFilter]);
+                return { ...item, rackLocation: (item.地點 || '').trim() || '未指定地點', isMatch };
+            });
+    }, [inventory, selectedWarehouse, search, categoryFilter]);
 
     const openUnlocatedBox = () => {
         setSelectedSlot({
